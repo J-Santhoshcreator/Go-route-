@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>GoRoute — Smart Bus Tracking &amp; Passenger Assistance</title>
+    <meta
+      name="description"
+      content="Smart Bus Tracking and Passenger Assistance System with real-time route timelines, extra-time requests, emergency reporting, staff operations, and fleet administration."
+    />
+    <meta property="og:title" content="GoRoute — Smart Bus Tracking &amp; Passenger Assistance" />
+    <meta
+      property="og:description"
+      content="Smart Bus Tracking and Passenger Assistance System with independent Passenger, Staff, and Admin portals."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#17365D" />
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+
+    <!-- Leaflet OpenStreetMap (optional external CDN with built-in interactive SVG fallback when unavailable) -->
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      crossorigin=""
+    />
+    <script
+      defer
+      src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+      crossorigin=""
+    ></script>
+
+    <!-- GoRoute Modular CSS3 Design System -->
+    <link rel="stylesheet" href="/css/tokens.css" />
+    <link rel="stylesheet" href="/css/base.css" />
+    <link rel="stylesheet" href="/css/components.css" />
+    <link rel="stylesheet" href="/css/passenger.css" />
+    <link rel="stylesheet" href="/css/staff.css" />
+    <link rel="stylesheet" href="/css/admin.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#app-main">Skip to main content</a>
+    <div id="offline-banner" class="offline-banner" role="status" aria-live="polite" hidden></div>
+    <div id="app">
+      <div class="p-shell">
+        <header class="p-header">
+          <div class="p-header__inner">
+            <a class="brand" href="#/">
+              <span class="brand__mark" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="4" y="4" width="16" height="13" rx="2" />
+                  <path d="M4 11h16" />
+                  <path d="M8 17v2.5" />
+                  <path d="M16 17v2.5" />
+                </svg>
+              </span>
+              <span>GoRoute</span>
+            </a>
+
+            <nav class="p-header__nav" aria-label="Passenger navigation">
+              <a href="#/" class="p-header__link is-active">Find Bus</a>
+              <a href="#/contact" class="p-header__link">Contact</a>
+              <a href="#/privacy" class="p-header__link hide-xs">Privacy</a>
+              <a href="#/staff" class="p-header__link hide-xs">Staff</a>
+              <a href="#/admin" class="p-header__link hide-xs">Admin</a>
+            </nav>
+          </div>
+        </header>
+
+        <main id="app-main" class="p-main p-main--no-bnav">
+          <section class="p-lookup-wrap" aria-label="Find your bus">
+            <div class="p-lookup-hero">
+              <p class="text-xs font-semibold text-muted">Passenger Portal · No registration required</p>
+              <h1 class="p-lookup-hero__title">Track your bus and request boarding assistance</h1>
+              <p class="p-lookup-hero__desc">
+                Enter your bus number or scan the GoRoute QR code posted on board to view staff details, route stops, and trip status.
+              </p>
+
+              <form id="bus-lookup-form" class="p-lookup-form" novalidate>
+                <label for="bus-number-input" class="form-label">Bus Number</label>
+                <div class="p-lookup-input-row">
+                  <input
+                    id="bus-number-input"
+                    name="busNumber"
+                    type="text"
+                    class="input"
+                    placeholder="e.g. TN01N4021"
+                    autocomplete="off"
+                    required
+                  />
+                  <button type="submit" id="find-bus-btn" class="btn btn--navy btn--lg">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <circle cx="11" cy="11" r="7" />
+                      <path d="M20 20l-3.5-3.5" />
+                    </svg>
+                    <span>Find Bus</span>
+                  </button>
+                </div>
+                <p id="lookup-error" class="form-error" role="alert" hidden></p>
+
+                <div class="row-wrap mt-1">
+                  <button type="button" id="scan-qr-btn" class="btn btn--secondary">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect x="3" y="3" width="7" height="7" rx="1" />
+                      <rect x="14" y="3" width="7" height="7" rx="1" />
+                      <rect x="3" y="14" width="7" height="7" rx="1" />
+                      <path d="M14 14h3v3h-3z" />
+                      <path d="M20 14v3" />
+                      <path d="M14 20h6" />
+                    </svg>
+                    <span>Scan Bus QR Code</span>
+                  </button>
+                  <span class="text-xs text-muted">Camera permission requested only when you choose to scan.</span>
+                </div>
+              </form>
+
+              <hr class="divider" />
+              <div>
+                <p class="text-xs text-muted">Available demonstration buses:</p>
+                <div class="p-quick-list">
+                  <button type="button" class="p-quick-btn" data-quick-bus="TN01N4021">
+                    TN-01-N-4021
+                    <span class="text-muted">· Government</span>
+                  </button>
+                  <button type="button" class="p-quick-btn" data-quick-bus="TN07P8842">
+                    TN-07-P-8842
+                    <span class="text-muted">· Private</span>
+                  </button>
+                  <button type="button" class="p-quick-btn" data-quick-bus="KA01F5109">
+                    KA-01-F-5109
+                    <span class="text-muted">· Government</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <aside class="p-guide-card" aria-label="How to use GoRoute">
+              <h2 class="card__title">How it works</h2>
+              <ol class="p-steps-list">
+                <li>
+                  <span class="p-step-num">1</span>
+                  <span>Type the bus number from your ticket or boarding bay, or scan the onboard GoRoute QR sticker.</span>
+                </li>
+                <li>
+                  <span class="p-step-num">2</span>
+                  <span>Review assigned driver and conductor verification, trip status, and ordered route stops or destination progress.</span>
+                </li>
+                <li>
+                  <span class="p-step-num">3</span>
+                  <span>Submit an extra-time request or emergency report directly to the bus crew when needed.</span>
+                </li>
+              </ol>
+
+              <hr class="divider" />
+              <div class="stack-sm text-sm">
+                <div class="meta-line">
+                  <a href="#/contact">Contact Support</a>
+                  <span aria-hidden="true">·</span>
+                  <a href="#/privacy">Privacy Policy</a>
+                </div>
+                <p class="text-xs text-muted">
+                  Demonstration mode is active. Live GPS coordinates and automated verification require the Flask backend connection.
+                </p>
+              </div>
+            </aside>
+          </section>
+        </main>
+
+        <footer class="p-footer">
+          <div class="p-footer__inner">
+            <span>GoRoute · Smart Bus Tracking &amp; Passenger Assistance</span>
+            <div class="p-footer__links">
+              <a href="#/contact">Contact</a>
+              <a href="#/privacy">Privacy Policy</a>
+              <a href="#/staff">Staff Portal</a>
+              <a href="#/admin">Admin Portal</a>
+            </div>
+          </div>
+        </footer>
+      </div>
+    </div>
+    <div id="modal-root" aria-live="polite"></div>
+    <div id="toast-root" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+    <div id="fullscreen-loader" class="fullscreen-loader" role="alert" aria-busy="true" hidden>
+      <div class="fullscreen-loader__panel">
+        <span class="spinner spinner--lg" aria-hidden="true"></span>
+        <p id="fullscreen-loader-text" class="fullscreen-loader__text">Refreshing location data...</p>
+      </div>
+    </div>
+
+    <script type="module" src="/js/main.js"></script>
+  </body>
+</html>

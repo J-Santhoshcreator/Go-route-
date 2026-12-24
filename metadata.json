@@ -1,0 +1,6 @@
+{
+  "name": "GoRoute",
+  "description": "Smart Bus Tracking and Passenger Assistance System with independent Passenger, Staff, and Admin portals.",
+  "requestFramePermissions": ["camera", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
