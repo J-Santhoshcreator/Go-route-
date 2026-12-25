@@ -85,9 +85,16 @@ function checkPassengerNotifications(nextState) {
   });
 }
 
+function getDefaultPortalHash() {
+  const portal = document.body?.dataset?.portal;
+  if (portal === 'staff') return '#/staff';
+  if (portal === 'admin') return '#/admin';
+  return '#/';
+}
+
 function renderRoute() {
   closeModal();
-  const rawHash = window.location.hash || '#/';
+  const rawHash = window.location.hash || getDefaultPortalHash();
   const path = rawHash.replace(/^#/, '').split('?')[0];
   const segments = path.split('/').filter(Boolean);
 

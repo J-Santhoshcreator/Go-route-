@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>GoRoute — Admin Portal</title>
+    <meta
+      name="description"
+      content="GoRoute Fleet Administration Portal for managing buses, drivers, conductors, routes, QR codes, staff assignments, and contact messages."
+    />
+    <meta name="theme-color" content="#17365D" />
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+
+    <!-- GoRoute Modular CSS3 Design System -->
+    <link rel="stylesheet" href="/css/tokens.css" />
+    <link rel="stylesheet" href="/css/base.css" />
+    <link rel="stylesheet" href="/css/components.css" />
+    <link rel="stylesheet" href="/css/passenger.css" />
+    <link rel="stylesheet" href="/css/staff.css" />
+    <link rel="stylesheet" href="/css/admin.css" />
+  </head>
+  <body data-portal="admin">
+    <a class="skip-link" href="#app-main">Skip to main content</a>
+    <div id="offline-banner" class="offline-banner" role="status" aria-live="polite" hidden></div>
+    <div id="app">
+      <div class="s-login-page">
+        <main id="app-main" class="s-login-card">
+          <header class="s-login-card__head">
+            <a class="brand" href="index.html">
+              <span class="brand__mark" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="4" y="4" width="16" height="13" rx="2" />
+                  <path d="M4 11h16" />
+                  <path d="M8 17v2.5" />
+                  <path d="M16 17v2.5" />
+                </svg>
+              </span>
+              <span>GoRoute</span>
+            </a>
+            <h1 class="s-login-card__title">Admin Sign In</h1>
+            <p class="s-login-card__desc">Sign in with your administrator credentials to manage buses, staff, routes, QR codes, and messages.</p>
+          </header>
+
+          <form id="admin-login-form" class="stack-md" novalidate>
+            <div class="form-field">
+              <label for="adm-id" class="form-label">Admin ID</label>
+              <input id="adm-id" name="adminId" type="text" class="input mono" autocomplete="username" required />
+            </div>
+
+            <div class="form-field">
+              <label for="adm-pw" class="form-label">Password</label>
+              <div class="input-with-action">
+                <input id="adm-pw" name="password" type="password" class="input" autocomplete="current-password" required />
+                <button type="button" id="admin-toggle-pw-btn" class="input-with-action__btn" aria-label="Show password">
+                  <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z" />
+                    <circle cx="12" cy="12" r="2.5" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            <div id="admin-login-err" class="alert alert--danger" role="alert" hidden>
+              <span id="admin-login-err-text"></span>
+            </div>
+
+            <button type="submit" id="admin-signin-btn" class="btn btn--navy btn--lg btn--block">Sign In</button>
+          </form>
+
+          <hr class="divider" />
+          <footer class="row-between text-xs text-muted">
+            <a href="index.html">Back to Passenger Portal</a>
+            <a href="index.html#/contact">Contact Support</a>
+          </footer>
+        </main>
+      </div>
+    </div>
+    <div id="modal-root" aria-live="polite"></div>
+    <div id="toast-root" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+    <div id="fullscreen-loader" class="fullscreen-loader" role="alert" aria-busy="true" hidden>
+      <div class="fullscreen-loader__panel">
+        <span class="spinner spinner--lg" aria-hidden="true"></span>
+        <p id="fullscreen-loader-text" class="fullscreen-loader__text">Refreshing location data...</p>
+      </div>
+    </div>
+
+    <!-- =====================================================================
+         ADMIN PORTAL HTML5 PAGE TEMPLATES
+         ===================================================================== -->
+
+    <!-- ADMIN PORTAL: 1. Admin Dashboard (#/admin) -->
+    <template id="page-admin-dashboard">
+      <div class="a-shell">
+        <aside class="a-sidebar" aria-label="Admin navigation">
+          <div class="a-sidebar__brand"><a class="brand brand--light" href="#/admin"><span>GoRoute</span></a></div>
+          <nav class="a-sidebar__nav">
+            <a href="#/admin" class="a-nav-item is-active">Dashboard</a>
+            <a href="#/admin/buses" class="a-nav-item">Buses</a>
+            <a href="#/admin/drivers" class="a-nav-item">Drivers</a>
+            <a href="#/admin/conductors" class="a-nav-item">Conductors</a>
+            <a href="#/admin/routes" class="a-nav-item">Routes</a>
+            <a href="#/admin/qr-codes" class="a-nav-item">QR Codes</a>
+            <a href="#/admin/assignments" class="a-nav-item">Assignments</a>
+            <a href="#/admin/messages" class="a-nav-item">Contact Messages</a>
+          </nav>
+          <footer class="a-sidebar__footer">
+            <a href="index.html" class="a-nav-item">Passenger Portal</a>
+            <button type="button" class="a-nav-item">Logout</button>
+          </footer>
+        </aside>
+
+        <div class="a-content-wrap">
+          <header class="a-topbar">
+            <div class="a-topbar__left"><h1 class="a-topbar__title">Dashboard</h1></div>
+            <div class="a-topbar__right"><span class="a-profile__name font-medium">Fleet Admin</span></div>
+          </header>
+
+          <main class="a-main">
+            <section class="a-kpi-grid" aria-label="Fleet summary metrics">
+              <article class="a-kpi"><h2 class="a-kpi__label">Total Buses</h2><div class="a-kpi__value">4</div></article>
+              <article class="a-kpi"><h2 class="a-kpi__label">Active Buses</h2><div class="a-kpi__value">3</div></article>
+              <article class="a-kpi"><h2 class="a-kpi__label">Inactive Buses</h2><div class="a-kpi__value">1</div></article>
+              <article class="a-kpi"><h2 class="a-kpi__label">Total Drivers</h2><div class="a-kpi__value">4</div></article>
+              <article class="a-kpi"><h2 class="a-kpi__label">Total Conductors</h2><div class="a-kpi__value">4</div></article>
+              <article class="a-kpi"><h2 class="a-kpi__label">Active Trips</h2><div class="a-kpi__value">3</div></article>
+            </section>
+
+            <section class="card mt-6">
+              <div class="card__header"><h2 class="card__title">Recent Activities</h2><span class="text-xs text-muted">Latest fleet actions</span></div>
+              <div class="a-activity-list">
+                <div class="a-activity-item"><span>Latest fleet activity entry</span><span class="text-xs text-muted tabular">Today</span></div>
+              </div>
+            </section>
+          </main>
+        </div>
+      </div>
+    </template>
+
+    <!-- ADMIN PORTAL: 2. Bus Management (#/admin/buses) -->
+    <template id="page-admin-buses">
+      <div class="a-shell">
+        <aside class="a-sidebar" aria-label="Admin navigation">
+          <div class="a-sidebar__brand"><a class="brand brand--light" href="#/admin"><span>GoRoute</span></a></div>
+          <nav class="a-sidebar__nav">
+            <a href="#/admin" class="a-nav-item">Dashboard</a>
+            <a href="#/admin/buses" class="a-nav-item is-active">Buses</a>
+            <a href="#/admin/drivers" class="a-nav-item">Drivers</a>
+            <a href="#/admin/conductors" class="a-nav-item">Conductors</a>
+            <a href="#/admin/routes" class="a-nav-item">Routes</a>
+            <a href="#/admin/qr-codes" class="a-nav-item">QR Codes</a>
+            <a href="#/admin/assignments" class="a-nav-item">Assignments</a>
+            <a href="#/admin/messages" class="a-nav-item">Contact Messages</a>
+          </nav>
+        </aside>
+        <div class="a-content-wrap">
+          <header class="a-topbar"><div class="a-topbar__left"><h1 class="a-topbar__title">Bus Management</h1></div></header>
+          <main class="a-main">
+            <div class="a-toolbar">
+              <div class="a-toolbar__filters"><input class="input" placeholder="Search bus, origin, destination..." /></div>
+              <button type="button" class="btn btn--primary">Add Bus</button>
+            </div>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr><th>Bus Number</th><th>Type</th><th>Route / Corridor</th><th>Departure</th><th>Driver</th><th>Conductor</th><th>Status</th><th>Actions</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td class="mono font-semibold">TN-01-N-4021</td><td>Government</td><td>Chennai Central -&gt; Tambaram</td><td>08:15</td><td>R. Venkatesan</td><td>M. Selvamani</td><td>Active</td><td>View / Edit / Delete</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </main>
+        </div>
+      </div>
+    </template>
+
+    <!-- ADMIN PORTAL: 3. Driver Management (#/admin/drivers) -->
+    <template id="page-admin-drivers">
+      <div class="a-shell">
+        <aside class="a-sidebar" aria-label="Admin navigation">
+          <div class="a-sidebar__brand"><a class="brand brand--light" href="#/admin"><span>GoRoute</span></a></div>
+          <nav class="a-sidebar__nav">
+            <a href="#/admin" class="a-nav-item">Dashboard</a>
+            <a href="#/admin/buses" class="a-nav-item">Buses</a>
+            <a href="#/admin/drivers" class="a-nav-item is-active">Drivers</a>
+            <a href="#/admin/conductors" class="a-nav-item">Conductors</a>
+            <a href="#/admin/routes" class="a-nav-item">Routes</a>
+            <a href="#/admin/qr-codes" class="a-nav-item">QR Codes</a>
+            <a href="#/admin/assignments" class="a-nav-item">Assignments</a>
+            <a href="#/admin/messages" class="a-nav-item">Contact Messages</a>
+          </nav>
+        </aside>
+        <div class="a-content-wrap">
+          <header class="a-topbar"><div class="a-topbar__left"><h1 class="a-topbar__title">Driver Management</h1></div></header>
+          <main class="a-main">
+            <div class="a-toolbar">
+              <div class="a-toolbar__filters"><input class="input" placeholder="Search driver ID, name, bus..." /></div>
+              <button type="button" class="btn btn--primary">Add Driver</button>
+            </div>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr><th>Driver ID</th><th>Full Name</th><th>Contact</th><th>Email</th><th>Licence Verification</th><th>Assigned Bus</th><th>Status</th><th>Actions</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td class="mono font-semibold">DRV-101</td><td>R. Venkatesan</td><td>+91 98401 11201</td><td>venkatesan@goroute.example</td><td>Verified</td><td class="mono">TN01N4021</td><td>Active</td><td>Edit / Delete</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </main>
+        </div>
+      </div>
+    </template>
+
+    <!-- ADMIN PORTAL: 4. Conductor Management (#/admin/conductors) -->
+    <template id="page-admin-conductors">
+      <div class="a-shell">
+        <aside class="a-sidebar" aria-label="Admin navigation">
+          <div class="a-sidebar__brand"><a class="brand brand--light" href="#/admin"><span>GoRoute</span></a></div>
+          <nav class="a-sidebar__nav">
+            <a href="#/admin" class="a-nav-item">Dashboard</a>
+            <a href="#/admin/buses" class="a-nav-item">Buses</a>
+            <a href="#/admin/drivers" class="a-nav-item">Drivers</a>
+            <a href="#/admin/conductors" class="a-nav-item is-active">Conductors</a>
+            <a href="#/admin/routes" class="a-nav-item">Routes</a>
+            <a href="#/admin/qr-codes" class="a-nav-item">QR Codes</a>
+            <a href="#/admin/assignments" class="a-nav-item">Assignments</a>
+            <a href="#/admin/messages" class="a-nav-item">Contact Messages</a>
+          </nav>
+        </aside>
+        <div class="a-content-wrap">
+          <header class="a-topbar"><div class="a-topbar__left"><h1 class="a-topbar__title">Conductor Management</h1></div></header>
+          <main class="a-main">
+            <div class="a-toolbar">
+              <div class="a-toolbar__filters"><input class="input" placeholder="Search conductor ID, name, bus..." /></div>
+              <button type="button" class="btn btn--primary">Add Conductor</button>
+            </div>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr><th>Conductor ID</th><th>Full Name</th><th>Contact</th><th>Email</th><th>Assigned Bus</th><th>Status</th><th>Actions</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td class="mono font-semibold">CND-201</td><td>M. Selvamani</td><td>+91 98401 44402</td><td>selvamani@goroute.example</td><td class="mono">TN01N4021</td><td>Active</td><td>Edit / Delete</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </main>
+        </div>
+      </div>
+    </template>
+
+    <!-- ADMIN PORTAL: 5. Route Management (#/admin/routes) -->
+    <template id="page-admin-routes">
+      <div class="a-shell">
+        <aside class="a-sidebar" aria-label="Admin navigation">
+          <div class="a-sidebar__brand"><a class="brand brand--light" href="#/admin"><span>GoRoute</span></a></div>
+          <nav class="a-sidebar__nav">
+            <a href="#/admin" class="a-nav-item">Dashboard</a>
+            <a href="#/admin/buses" class="a-nav-item">Buses</a>
+            <a href="#/admin/drivers" class="a-nav-item">Drivers</a>
+            <a href="#/admin/conductors" class="a-nav-item">Conductors</a>
+            <a href="#/admin/routes" class="a-nav-item is-active">Routes</a>
+            <a href="#/admin/qr-codes" class="a-nav-item">QR Codes</a>
+            <a href="#/admin/assignments" class="a-nav-item">Assignments</a>
+            <a href="#/admin/messages" class="a-nav-item">Contact Messages</a>
+          </nav>
+        </aside>
+        <div class="a-content-wrap">
+          <header class="a-topbar"><div class="a-topbar__left"><h1 class="a-topbar__title">Route Management</h1></div></header>
+          <main class="a-main">
+            <div class="a-toolbar">
+              <p class="text-sm text-muted">Manage routes and reorder ordered stops for passenger timelines.</p>
+              <button type="button" class="btn btn--primary">Add Route</button>
+            </div>
+            <section class="stack-md" aria-label="Configured routes">
+              <article class="card stack-sm">
+                <div class="row-between">
+                  <div><h2 class="card__title">Central - Tambaram Corridor</h2><p class="meta-line mt-1">Chennai Central -&gt; Tambaram Sanatorium · 26 km</p></div>
+                  <div class="row-wrap"><button type="button" class="btn btn--secondary btn--sm">Manage Stops</button></div>
+                </div>
+              </article>
+            </section>
+          </main>
+        </div>
+      </div>
+    </template>
+
+    <!-- ADMIN PORTAL: 6. QR Code Management (#/admin/qr-codes) -->
+    <template id="page-admin-qr-codes">
+      <div class="a-shell">
+        <aside class="a-sidebar" aria-label="Admin navigation">
+          <div class="a-sidebar__brand"><a class="brand brand--light" href="#/admin"><span>GoRoute</span></a></div>
+          <nav class="a-sidebar__nav">
+            <a href="#/admin" class="a-nav-item">Dashboard</a>
+            <a href="#/admin/buses" class="a-nav-item">Buses</a>
+            <a href="#/admin/drivers" class="a-nav-item">Drivers</a>
+            <a href="#/admin/conductors" class="a-nav-item">Conductors</a>
+            <a href="#/admin/routes" class="a-nav-item">Routes</a>
+            <a href="#/admin/qr-codes" class="a-nav-item is-active">QR Codes</a>
+            <a href="#/admin/assignments" class="a-nav-item">Assignments</a>
+            <a href="#/admin/messages" class="a-nav-item">Contact Messages</a>
+          </nav>
+        </aside>
+        <div class="a-content-wrap">
+          <header class="a-topbar"><div class="a-topbar__left"><h1 class="a-topbar__title">QR Code Management</h1></div></header>
+          <main class="a-main">
+            <div class="a-toolbar"><p class="text-sm text-muted">Each QR code uniquely identifies its assigned bus for passenger lookup.</p></div>
+            <section class="qr-grid" aria-label="Bus QR codes">
+              <article class="qr-card">
+                <div class="row-between">
+                  <div><h2 class="mono font-semibold">TN-01-N-4021</h2><p class="text-xs text-muted">Government · Chennai Central</p></div>
+                  <span class="badge badge--success">Active</span>
+                </div>
+                <div class="qr-preview"></div>
+                <div class="row-wrap"><button type="button" class="btn btn--secondary btn--sm">View</button><button type="button" class="btn btn--primary btn--sm">Download</button></div>
+              </article>
+            </section>
+          </main>
+        </div>
+      </div>
+    </template>
+
+    <!-- ADMIN PORTAL: 7. Staff Assignments (#/admin/assignments) -->
+    <template id="page-admin-assignments">
+      <div class="a-shell">
+        <aside class="a-sidebar" aria-label="Admin navigation">
+          <div class="a-sidebar__brand"><a class="brand brand--light" href="#/admin"><span>GoRoute</span></a></div>
+          <nav class="a-sidebar__nav">
+            <a href="#/admin" class="a-nav-item">Dashboard</a>
+            <a href="#/admin/buses" class="a-nav-item">Buses</a>
+            <a href="#/admin/drivers" class="a-nav-item">Drivers</a>
+            <a href="#/admin/conductors" class="a-nav-item">Conductors</a>
+            <a href="#/admin/routes" class="a-nav-item">Routes</a>
+            <a href="#/admin/qr-codes" class="a-nav-item">QR Codes</a>
+            <a href="#/admin/assignments" class="a-nav-item is-active">Assignments</a>
+            <a href="#/admin/messages" class="a-nav-item">Contact Messages</a>
+          </nav>
+        </aside>
+        <div class="a-content-wrap">
+          <header class="a-topbar"><div class="a-topbar__left"><h1 class="a-topbar__title">Staff Assignments</h1></div></header>
+          <main class="a-main">
+            <div class="a-toolbar">
+              <p class="text-sm text-muted">Assign drivers and conductors with automatic conflict prevention.</p>
+              <button type="button" class="btn btn--primary">New Assignment</button>
+            </div>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr><th>ID</th><th>Bus</th><th>Type</th><th>Driver</th><th>Conductor</th><th>Dates</th><th>Notes</th><th>Actions</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td class="mono text-xs">ASN-1</td><td class="mono font-semibold">TN-01-N-4021</td><td>Government</td><td>R. Venkatesan</td><td>M. Selvamani</td><td>Daily Shift</td><td>Primary crew</td><td>Edit / Remove</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </main>
+        </div>
+      </div>
+    </template>
+
+    <!-- ADMIN PORTAL: 8. Contact Messages Inbox (#/admin/messages) -->
+    <template id="page-admin-messages">
+      <div class="a-shell">
+        <aside class="a-sidebar" aria-label="Admin navigation">
+          <div class="a-sidebar__brand"><a class="brand brand--light" href="#/admin"><span>GoRoute</span></a></div>
+          <nav class="a-sidebar__nav">
+            <a href="#/admin" class="a-nav-item">Dashboard</a>
+            <a href="#/admin/buses" class="a-nav-item">Buses</a>
+            <a href="#/admin/drivers" class="a-nav-item">Drivers</a>
+            <a href="#/admin/conductors" class="a-nav-item">Conductors</a>
+            <a href="#/admin/routes" class="a-nav-item">Routes</a>
+            <a href="#/admin/qr-codes" class="a-nav-item">QR Codes</a>
+            <a href="#/admin/assignments" class="a-nav-item">Assignments</a>
+            <a href="#/admin/messages" class="a-nav-item is-active">Contact Messages</a>
+          </nav>
+        </aside>
+        <div class="a-content-wrap">
+          <header class="a-topbar"><div class="a-topbar__left"><h1 class="a-topbar__title">Contact Messages</h1></div></header>
+          <main class="a-main">
+            <div class="a-toolbar">
+              <div class="a-toolbar__filters"><input class="input" placeholder="Search sender, email, topic..." /></div>
+            </div>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr><th>Reference</th><th>Sender</th><th>Topic</th><th>Message</th><th>Submitted</th><th>Status</th><th>Actions</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td class="mono text-xs">MSG-SAMPLE-001</td><td>Passenger Inquiry</td><td>Bus Information</td><td>Sample contact message</td><td>Today</td><td>Unread</td><td>View / Resolve / Delete</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </main>
+        </div>
+      </div>
+    </template>
+
+    <script type="module" src="/js/main.js"></script>
+  </body>
+</html>

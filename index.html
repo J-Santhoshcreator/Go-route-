@@ -44,7 +44,7 @@
     <link rel="stylesheet" href="/css/staff.css" />
     <link rel="stylesheet" href="/css/admin.css" />
   </head>
-  <body>
+  <body data-portal="passenger">
     <a class="skip-link" href="#app-main">Skip to main content</a>
     <div id="offline-banner" class="offline-banner" role="status" aria-live="polite" hidden></div>
     <div id="app">
@@ -67,8 +67,8 @@
               <a href="#/" class="p-header__link is-active">Find Bus</a>
               <a href="#/contact" class="p-header__link">Contact</a>
               <a href="#/privacy" class="p-header__link hide-xs">Privacy</a>
-              <a href="#/staff" class="p-header__link hide-xs">Staff</a>
-              <a href="#/admin" class="p-header__link hide-xs">Admin</a>
+              <a href="staff.html" class="p-header__link hide-xs">Staff</a>
+              <a href="admin.html" class="p-header__link hide-xs">Admin</a>
             </nav>
           </div>
         </header>
@@ -178,8 +178,8 @@
             <div class="p-footer__links">
               <a href="#/contact">Contact</a>
               <a href="#/privacy">Privacy Policy</a>
-              <a href="#/staff">Staff Portal</a>
-              <a href="#/admin">Admin Portal</a>
+              <a href="staff.html">Staff Portal</a>
+              <a href="admin.html">Admin Portal</a>
             </div>
           </div>
         </footer>
@@ -193,6 +193,512 @@
         <p id="fullscreen-loader-text" class="fullscreen-loader__text">Refreshing location data...</p>
       </div>
     </div>
+
+    <!-- =====================================================================
+         PASSENGER PORTAL HTML5 PAGE TEMPLATES (Split into index.html)
+         Staff Portal is in staff.html and Admin Portal is in admin.html.
+         ===================================================================== -->
+
+    <!-- PASSENGER PORTAL: 2. Bus Overview Page (#/bus/:busNumber) -->
+    <template id="page-passenger-bus-home">
+      <div class="p-shell">
+        <header class="p-header">
+          <div class="p-header__inner">
+            <a class="brand" href="#/"><span>GoRoute</span></a>
+            <nav class="p-header__nav" aria-label="Passenger navigation">
+              <a href="#/" class="p-header__link">Find Bus</a>
+              <a href="#/contact" class="p-header__link">Contact</a>
+              <a href="#/privacy" class="p-header__link hide-xs">Privacy</a>
+              <a href="#/staff" class="p-header__link hide-xs">Staff</a>
+              <a href="#/admin" class="p-header__link hide-xs">Admin</a>
+            </nav>
+          </div>
+        </header>
+
+        <main class="p-main">
+          <section class="p-bus-header" aria-label="Selected bus overview">
+            <div class="p-bus-header__top">
+              <div>
+                <div class="row-wrap">
+                  <h1 class="p-bus-number">TN-01-N-4021</h1>
+                  <span class="badge p-badge-light">Government</span>
+                  <span class="badge p-badge-light">On Time</span>
+                </div>
+                <p class="p-bus-route-headline mt-2">
+                  <span>Chennai Central</span>
+                  <span aria-hidden="true">-&gt;</span>
+                  <span>Tambaram Sanatorium</span>
+                </p>
+              </div>
+              <a href="#/" class="btn btn--secondary btn--sm">Change Bus</a>
+            </div>
+            <div class="p-bus-header__meta">
+              <div>
+                <div class="p-bus-stat-label">Departure</div>
+                <div class="p-bus-stat-value tabular">08:15</div>
+              </div>
+              <div>
+                <div class="p-bus-stat-label">Location Status</div>
+                <div class="p-bus-stat-value">Live</div>
+              </div>
+              <div>
+                <div class="p-bus-stat-label">Last Updated</div>
+                <div class="p-bus-stat-value tabular">2 min ago</div>
+              </div>
+            </div>
+          </section>
+
+          <section class="bus-track-card" aria-label="Route movement indicator">
+            <div class="bus-track__meta">
+              <span>Chennai Central</span>
+              <span class="text-xs">Vehicle in motion along route</span>
+              <span>Tambaram Sanatorium</span>
+            </div>
+            <div class="bus-track">
+              <div class="bus-track__lane" aria-hidden="true">
+                <div class="bus-track__vehicle"></div>
+              </div>
+            </div>
+          </section>
+
+          <div class="p-bus-grid">
+            <section class="card" aria-label="Assigned bus staff">
+              <div class="card__header">
+                <h2 class="card__title">Assigned Crew</h2>
+                <span class="text-xs text-muted">Government service</span>
+              </div>
+              <article class="staff-row">
+                <div>
+                  <div class="staff-row__role">Driver</div>
+                  <div class="staff-row__name">R. Venkatesan</div>
+                  <div class="text-xs text-muted mt-1">+91 ****1201</div>
+                </div>
+                <span class="badge badge--success">Verified</span>
+              </article>
+              <article class="staff-row">
+                <div>
+                  <div class="staff-row__role">Conductor</div>
+                  <div class="staff-row__name">M. Selvamani</div>
+                  <div class="text-xs text-muted mt-1">+91 ****4402</div>
+                </div>
+                <span class="badge badge--success">Verified</span>
+              </article>
+            </section>
+
+            <section class="card" aria-label="Route and location details">
+              <div class="card__header">
+                <h2 class="card__title">Route &amp; Location</h2>
+                <span class="badge badge--success">Live</span>
+              </div>
+              <div class="stack-md">
+                <div>
+                  <div class="kv-item__label">Route Name</div>
+                  <div class="kv-item__value">Central - Tambaram Express Corridor</div>
+                </div>
+                <div>
+                  <div class="kv-item__label">Current Feed</div>
+                  <div class="kv-item__value">Approaching Saidapet Bridge</div>
+                </div>
+                <div class="row-wrap">
+                  <a href="#/bus/TN01N4021/route" class="btn btn--primary">View Live Location</a>
+                  <button type="button" class="btn btn--secondary">Refresh</button>
+                </div>
+              </div>
+            </section>
+          </div>
+        </main>
+
+        <footer class="p-footer p-footer--with-bnav">
+          <div class="p-footer__inner">
+            <span>GoRoute · Smart Bus Tracking &amp; Passenger Assistance</span>
+            <div class="p-footer__links">
+              <a href="#/contact">Contact</a>
+              <a href="#/privacy">Privacy Policy</a>
+              <a href="#/staff">Staff Portal</a>
+              <a href="#/admin">Admin Portal</a>
+            </div>
+          </div>
+        </footer>
+
+        <nav class="p-bnav" aria-label="Bus quick navigation">
+          <a class="p-bnav__item is-active" href="#/bus/TN01N4021"><span class="p-bnav__label">Overview</span></a>
+          <a class="p-bnav__item" href="#/bus/TN01N4021/route"><span class="p-bnav__label">Route</span></a>
+          <a class="p-bnav__item" href="#/bus/TN01N4021/extra-time"><span class="p-bnav__label">Extra Time</span></a>
+          <a class="p-bnav__item" href="#/bus/TN01N4021/requests"><span class="p-bnav__label">Status</span></a>
+          <a class="p-bnav__item" href="#/bus/TN01N4021/emergency"><span class="p-bnav__label">Emergency</span></a>
+        </nav>
+      </div>
+    </template>
+
+    <!-- PASSENGER PORTAL: 3. Route Stops & Live Map Page (#/bus/:busNumber/route) -->
+    <template id="page-passenger-route">
+      <div class="p-shell">
+        <header class="p-header">
+          <div class="p-header__inner">
+            <a class="brand" href="#/"><span>GoRoute</span></a>
+            <nav class="p-header__nav" aria-label="Passenger navigation">
+              <a href="#/" class="p-header__link">Find Bus</a>
+              <a href="#/contact" class="p-header__link">Contact</a>
+              <a href="#/privacy" class="p-header__link hide-xs">Privacy</a>
+            </nav>
+          </div>
+        </header>
+
+        <main class="p-main">
+          <div class="row-between mb-4">
+            <div>
+              <h1>Route Stops &amp; Timeline</h1>
+              <p class="meta-line mt-1">TN-01-N-4021 · Government · Central - Tambaram Corridor</p>
+            </div>
+            <button type="button" class="btn btn--secondary btn--sm">Refresh Location</button>
+          </div>
+
+          <div class="route-layout">
+            <section class="card" aria-label="Ordered bus stops">
+              <div class="card__header">
+                <h2 class="card__title">Ordered Bus Stops</h2>
+                <span class="text-xs text-muted">Click stop to highlight</span>
+              </div>
+              <div class="timeline">
+                <button type="button" class="timeline-item is-completed">
+                  <span class="timeline-item__rail" aria-hidden="true"><span class="timeline-item__node"></span></span>
+                  <span><span class="timeline-item__name">Chennai Central</span><span class="timeline-item__sub">Completed · 0 km</span></span>
+                  <span class="timeline-item__eta tabular">08:15</span>
+                </button>
+                <button type="button" class="timeline-item is-current is-selected">
+                  <span class="timeline-item__rail" aria-hidden="true"><span class="timeline-item__node"></span></span>
+                  <span><span class="timeline-item__name">Saidapet</span><span class="timeline-item__sub">Current stop · 11 km</span></span>
+                  <span class="timeline-item__eta tabular">08:42</span>
+                </button>
+                <button type="button" class="timeline-item">
+                  <span class="timeline-item__rail" aria-hidden="true"><span class="timeline-item__node"></span></span>
+                  <span><span class="timeline-item__name">Tambaram Sanatorium</span><span class="timeline-item__sub">Upcoming · 26 km</span></span>
+                  <span class="timeline-item__eta tabular">09:15</span>
+                </button>
+              </div>
+            </section>
+
+            <section class="stack-sm" aria-label="Route map">
+              <div class="map-frame">
+                <div class="map-frame__canvas"></div>
+                <div class="map-status-overlay"><strong>Live</strong> · Updated 2 min ago</div>
+              </div>
+            </section>
+          </div>
+        </main>
+
+        <footer class="p-footer p-footer--with-bnav">
+          <div class="p-footer__inner">
+            <span>GoRoute · Smart Bus Tracking &amp; Passenger Assistance</span>
+            <div class="p-footer__links"><a href="#/contact">Contact</a><a href="#/privacy">Privacy Policy</a></div>
+          </div>
+        </footer>
+
+        <nav class="p-bnav" aria-label="Bus quick navigation">
+          <a class="p-bnav__item" href="#/bus/TN01N4021"><span class="p-bnav__label">Overview</span></a>
+          <a class="p-bnav__item is-active" href="#/bus/TN01N4021/route"><span class="p-bnav__label">Route</span></a>
+          <a class="p-bnav__item" href="#/bus/TN01N4021/extra-time"><span class="p-bnav__label">Extra Time</span></a>
+          <a class="p-bnav__item" href="#/bus/TN01N4021/requests"><span class="p-bnav__label">Status</span></a>
+          <a class="p-bnav__item" href="#/bus/TN01N4021/emergency"><span class="p-bnav__label">Emergency</span></a>
+        </nav>
+      </div>
+    </template>
+
+    <!-- PASSENGER PORTAL: 4. Request Extra Time Page (#/bus/:busNumber/extra-time) -->
+    <template id="page-passenger-extra-time">
+      <div class="p-shell">
+        <header class="p-header">
+          <div class="p-header__inner">
+            <a class="brand" href="#/"><span>GoRoute</span></a>
+            <nav class="p-header__nav" aria-label="Passenger navigation">
+              <a href="#/" class="p-header__link">Find Bus</a>
+              <a href="#/contact" class="p-header__link">Contact</a>
+              <a href="#/privacy" class="p-header__link hide-xs">Privacy</a>
+            </nav>
+          </div>
+        </header>
+
+        <main class="p-main">
+          <section class="stack-md">
+            <h1>Need a little more time?</h1>
+            <p class="text-sm text-muted">
+              Submit a short notice to the assigned bus staff. All requests are reviewed by the crew.
+            </p>
+            <form class="card stack-md" novalidate>
+              <div class="form-grid">
+                <div class="form-field">
+                  <label for="tpl-et-name" class="form-label">Passenger name</label>
+                  <input id="tpl-et-name" name="passengerName" class="input" required placeholder="Enter full name" />
+                </div>
+                <div class="form-field">
+                  <label for="tpl-et-ref" class="form-label">Passenger / Ticket Reference</label>
+                  <input id="tpl-et-ref" name="passengerRef" class="input mono" required placeholder="e.g. TKT-4021-552" />
+                </div>
+                <div class="form-field">
+                  <label for="tpl-et-bus" class="form-label">Bus number</label>
+                  <input id="tpl-et-bus" name="busNumber" class="input mono" value="TN01N4021" readonly />
+                </div>
+                <div class="form-field">
+                  <label for="tpl-et-min" class="form-label">Additional minutes requested</label>
+                  <select id="tpl-et-min" name="minutesRequested" class="select">
+                    <option value="2">2 minutes</option>
+                    <option value="5" selected>5 minutes</option>
+                    <option value="10">10 minutes</option>
+                  </select>
+                </div>
+                <div class="form-field form-field--full">
+                  <label for="tpl-et-reason" class="form-label">Reason for requesting additional time</label>
+                  <textarea id="tpl-et-reason" name="reason" class="textarea" required placeholder="Briefly explain why you need extra time..."></textarea>
+                </div>
+              </div>
+              <label class="checkbox-row" for="tpl-et-confirm">
+                <input id="tpl-et-confirm" type="checkbox" required />
+                <span>I confirm that the information provided is correct and understand that my request must be reviewed by the bus staff.</span>
+              </label>
+              <button type="submit" class="btn btn--primary btn--lg">Send Request</button>
+            </form>
+          </section>
+        </main>
+
+        <footer class="p-footer p-footer--with-bnav">
+          <div class="p-footer__inner">
+            <span>GoRoute · Smart Bus Tracking &amp; Passenger Assistance</span>
+            <div class="p-footer__links"><a href="#/contact">Contact</a><a href="#/privacy">Privacy Policy</a></div>
+          </div>
+        </footer>
+      </div>
+    </template>
+
+    <!-- PASSENGER PORTAL: 5. Request Status & Updates Page (#/bus/:busNumber/requests) -->
+    <template id="page-passenger-requests">
+      <div class="p-shell">
+        <header class="p-header">
+          <div class="p-header__inner">
+            <a class="brand" href="#/"><span>GoRoute</span></a>
+            <nav class="p-header__nav" aria-label="Passenger navigation">
+              <a href="#/" class="p-header__link">Find Bus</a>
+              <a href="#/contact" class="p-header__link">Contact</a>
+              <a href="#/privacy" class="p-header__link hide-xs">Privacy</a>
+            </nav>
+          </div>
+        </header>
+
+        <main class="p-main">
+          <section class="stack-md">
+            <div class="row-between">
+              <div>
+                <h1>Your Request Status &amp; Updates</h1>
+                <p class="text-sm text-muted mt-1">Only requests submitted from this device are shown for passenger privacy.</p>
+              </div>
+              <a href="#/bus/TN01N4021/extra-time" class="btn btn--primary btn--sm">New Request</a>
+            </div>
+
+            <form class="card card--compact stack-sm" novalidate>
+              <label for="tpl-req-ref" class="form-label">Check a specific request by Request Reference ID</label>
+              <div class="p-lookup-input-row">
+                <input id="tpl-req-ref" name="requestId" class="input mono" placeholder="e.g. REQ-261224-A14B" />
+                <button type="submit" class="btn btn--secondary">Track Request</button>
+              </div>
+            </form>
+
+            <article class="card stack-sm">
+              <div class="row-between">
+                <h2>Passenger Request Summary</h2>
+                <span class="badge badge--warning">Pending</span>
+              </div>
+              <div class="ref-pair">
+                <div><div class="ref-pair__label">Request Reference ID</div><div class="ref-pair__val">REQ-261224-A14B</div></div>
+                <div><div class="ref-pair__label">Passenger / Ticket Reference ID</div><div class="ref-pair__val">TKT-4021-552</div></div>
+              </div>
+            </article>
+          </section>
+        </main>
+
+        <footer class="p-footer p-footer--with-bnav">
+          <div class="p-footer__inner">
+            <span>GoRoute · Smart Bus Tracking &amp; Passenger Assistance</span>
+            <div class="p-footer__links"><a href="#/contact">Contact</a><a href="#/privacy">Privacy Policy</a></div>
+          </div>
+        </footer>
+      </div>
+    </template>
+
+    <!-- PASSENGER PORTAL: 6. Emergency Report Page (#/bus/:busNumber/emergency) -->
+    <template id="page-passenger-emergency">
+      <div class="p-shell">
+        <header class="p-header">
+          <div class="p-header__inner">
+            <a class="brand" href="#/"><span>GoRoute</span></a>
+            <nav class="p-header__nav" aria-label="Passenger navigation">
+              <a href="#/" class="p-header__link">Find Bus</a>
+              <a href="#/contact" class="p-header__link">Contact</a>
+              <a href="#/privacy" class="p-header__link hide-xs">Privacy</a>
+            </nav>
+          </div>
+        </header>
+
+        <main class="p-main">
+          <section class="stack-md">
+            <div class="emergency-banner" role="region" aria-label="Emergency guidance">
+              <div>
+                <h1>Emergency Report</h1>
+                <p class="text-sm mt-1">
+                  Send an urgent issue report directly to the assigned bus staff. This portal does not automatically contact local emergency services.
+                </p>
+              </div>
+            </div>
+
+            <form class="card stack-md" novalidate>
+              <div class="form-grid">
+                <div class="form-field">
+                  <label for="tpl-emg-cat" class="form-label">Emergency category</label>
+                  <select id="tpl-emg-cat" name="category" class="select" required>
+                    <option value="">Select category...</option>
+                    <option value="Medical Assistance">Medical Assistance</option>
+                    <option value="Safety Concern">Safety Concern</option>
+                    <option value="Mechanical / Breakdown">Mechanical / Breakdown</option>
+                    <option value="Lost Vulnerable Passenger">Lost Vulnerable Passenger</option>
+                    <option value="Other Urgent Issue">Other Urgent Issue</option>
+                  </select>
+                </div>
+                <div class="form-field">
+                  <label for="tpl-emg-bus" class="form-label">Bus number</label>
+                  <input id="tpl-emg-bus" class="input mono" value="TN01N4021" readonly />
+                </div>
+                <div class="form-field">
+                  <label for="tpl-emg-name" class="form-label">Passenger name or reference</label>
+                  <input id="tpl-emg-name" name="passengerName" class="input" required />
+                </div>
+                <div class="form-field">
+                  <label for="tpl-emg-ref" class="form-label">Ticket / Booking Reference (optional)</label>
+                  <input id="tpl-emg-ref" name="passengerRef" class="input mono" />
+                </div>
+                <div class="form-field form-field--full">
+                  <label for="tpl-emg-desc" class="form-label">Short description</label>
+                  <textarea id="tpl-emg-desc" name="description" class="textarea" required></textarea>
+                </div>
+              </div>
+              <div class="row-between">
+                <a href="#/bus/TN01N4021" class="btn btn--secondary">Cancel</a>
+                <button type="submit" class="btn btn--danger btn--lg">Submit Emergency Report</button>
+              </div>
+            </form>
+          </section>
+        </main>
+
+        <footer class="p-footer p-footer--with-bnav">
+          <div class="p-footer__inner">
+            <span>GoRoute · Smart Bus Tracking &amp; Passenger Assistance</span>
+            <div class="p-footer__links"><a href="#/contact">Contact</a><a href="#/privacy">Privacy Policy</a></div>
+          </div>
+        </footer>
+      </div>
+    </template>
+
+    <!-- PASSENGER PORTAL: 7. Contact Support Page (#/contact) -->
+    <template id="page-passenger-contact">
+      <div class="p-shell">
+        <header class="p-header">
+          <div class="p-header__inner">
+            <a class="brand" href="#/"><span>GoRoute</span></a>
+            <nav class="p-header__nav" aria-label="Passenger navigation">
+              <a href="#/" class="p-header__link">Find Bus</a>
+              <a href="#/contact" class="p-header__link is-active">Contact</a>
+              <a href="#/privacy" class="p-header__link hide-xs">Privacy</a>
+            </nav>
+          </div>
+        </header>
+
+        <main class="p-main p-main--no-bnav">
+          <section class="stack-lg">
+            <div>
+              <h1>Contact GoRoute Support</h1>
+              <p class="text-sm text-muted mt-2">Reach our transit support desk for bus-lookup issues, feedback, or operator inquiries.</p>
+            </div>
+            <div class="p-bus-grid">
+              <article class="card stack-md">
+                <h2 class="card__title">Support Channels</h2>
+                <div class="kv-item__label">Email Support</div>
+                <a href="mailto:support@goroute.example">support@goroute.example</a>
+                <div class="kv-item__label">Support Telephone</div>
+                <div class="tabular">+91 44 2555 0199</div>
+                <div class="kv-item__label">Desk Hours</div>
+                <div>Mon - Sun, 06:00 - 22:00 IST</div>
+              </article>
+
+              <form class="card stack-md" novalidate>
+                <h2 class="card__title">Send a Message</h2>
+                <div class="form-field"><label for="tpl-ct-name" class="form-label">Full name</label><input id="tpl-ct-name" name="name" class="input" required /></div>
+                <div class="form-field"><label for="tpl-ct-email" class="form-label">Email address</label><input id="tpl-ct-email" name="email" type="email" class="input" required /></div>
+                <div class="form-field">
+                  <label for="tpl-ct-topic" class="form-label">Topic</label>
+                  <select id="tpl-ct-topic" name="topic" class="select">
+                    <option value="Bus Information">Bus Information</option>
+                    <option value="Extra-Time Request">Extra-Time Request</option>
+                    <option value="QR Code Issue">QR Code Issue</option>
+                    <option value="Operator Inquiry">Operator Inquiry</option>
+                    <option value="General Feedback">General Feedback</option>
+                  </select>
+                </div>
+                <div class="form-field"><label for="tpl-ct-msg" class="form-label">Message</label><textarea id="tpl-ct-msg" name="message" class="textarea" required></textarea></div>
+                <button type="submit" class="btn btn--primary">Send Message</button>
+              </form>
+            </div>
+          </section>
+        </main>
+
+        <footer class="p-footer">
+          <div class="p-footer__inner">
+            <span>GoRoute · Smart Bus Tracking &amp; Passenger Assistance</span>
+            <div class="p-footer__links"><a href="#/contact">Contact</a><a href="#/privacy">Privacy Policy</a><a href="#/staff">Staff Portal</a><a href="#/admin">Admin Portal</a></div>
+          </div>
+        </footer>
+      </div>
+    </template>
+
+    <!-- PASSENGER PORTAL: 8. Privacy Policy Page (#/privacy) -->
+    <template id="page-passenger-privacy">
+      <div class="p-shell">
+        <header class="p-header">
+          <div class="p-header__inner">
+            <a class="brand" href="#/"><span>GoRoute</span></a>
+            <nav class="p-header__nav" aria-label="Passenger navigation">
+              <a href="#/" class="p-header__link">Find Bus</a>
+              <a href="#/contact" class="p-header__link">Contact</a>
+              <a href="#/privacy" class="p-header__link is-active hide-xs">Privacy</a>
+            </nav>
+          </div>
+        </header>
+
+        <main class="p-main p-main--no-bnav">
+          <section class="stack-md">
+            <h1>Privacy Policy</h1>
+            <p class="text-sm text-muted">Clear explanation of how GoRoute handles passenger, camera, location, and staff data.</p>
+            <div class="accordion">
+              <article class="accordion__item is-open">
+                <button type="button" class="accordion__trigger" aria-expanded="true"><span>1. Information Collected</span></button>
+                <div class="accordion__panel"><p>GoRoute collects only the information needed for bus lookup, route guidance, extra-time requests, and emergency reporting.</p></div>
+              </article>
+              <article class="accordion__item">
+                <button type="button" class="accordion__trigger" aria-expanded="false"><span>2. Camera &amp; Location Permission</span></button>
+                <div class="accordion__panel" hidden><p>Camera access is requested only when scanning a bus QR code; manual bus-number entry always remains available.</p></div>
+              </article>
+              <article class="accordion__item">
+                <button type="button" class="accordion__trigger" aria-expanded="false"><span>3. Staff &amp; Passenger Privacy</span></button>
+                <div class="accordion__panel" hidden><p>Sensitive driver and conductor credentials are never shown publicly, and passenger requests are isolated per device.</p></div>
+              </article>
+            </div>
+          </section>
+        </main>
+
+        <footer class="p-footer">
+          <div class="p-footer__inner">
+            <span>GoRoute · Smart Bus Tracking &amp; Passenger Assistance</span>
+            <div class="p-footer__links"><a href="#/contact">Contact</a><a href="#/privacy">Privacy Policy</a><a href="staff.html">Staff Portal</a><a href="admin.html">Admin Portal</a></div>
+          </div>
+        </footer>
+      </div>
+    </template>
 
     <script type="module" src="/js/main.js"></script>
   </body>

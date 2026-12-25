@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>GoRoute — Staff Portal</title>
+    <meta
+      name="description"
+      content="GoRoute Staff Operations Portal for managing passenger extra-time requests, emergency alerts, ticket verification, and crew profiles."
+    />
+    <meta name="theme-color" content="#17365D" />
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+
+    <!-- GoRoute Modular CSS3 Design System -->
+    <link rel="stylesheet" href="/css/tokens.css" />
+    <link rel="stylesheet" href="/css/base.css" />
+    <link rel="stylesheet" href="/css/components.css" />
+    <link rel="stylesheet" href="/css/passenger.css" />
+    <link rel="stylesheet" href="/css/staff.css" />
+    <link rel="stylesheet" href="/css/admin.css" />
+  </head>
+  <body data-portal="staff">
+    <a class="skip-link" href="#app-main">Skip to main content</a>
+    <div id="offline-banner" class="offline-banner" role="status" aria-live="polite" hidden></div>
+    <div id="app">
+      <div class="s-login-page">
+        <main id="app-main" class="s-login-card">
+          <header class="s-login-card__head">
+            <a class="brand" href="index.html">
+              <span class="brand__mark" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="4" y="4" width="16" height="13" rx="2" />
+                  <path d="M4 11h16" />
+                  <path d="M8 17v2.5" />
+                  <path d="M16 17v2.5" />
+                </svg>
+              </span>
+              <span>GoRoute</span>
+            </a>
+            <h1 class="s-login-card__title">Staff Sign In</h1>
+            <p class="s-login-card__desc">Access your assigned bus trip, passenger requests, and emergency alerts.</p>
+          </header>
+
+          <form id="staff-login-form" class="stack-md" novalidate>
+            <div class="form-field">
+              <label for="st-id" class="form-label">Staff ID</label>
+              <input id="st-id" name="staffId" type="text" class="input mono" autocomplete="username" required />
+            </div>
+
+            <div class="form-field">
+              <label for="st-pw" class="form-label">Password</label>
+              <div class="input-with-action">
+                <input id="st-pw" name="password" type="password" class="input" autocomplete="current-password" required />
+                <button type="button" id="toggle-pw-btn" class="input-with-action__btn" aria-label="Show password">
+                  <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z" />
+                    <circle cx="12" cy="12" r="2.5" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            <div id="staff-login-err" class="alert alert--danger" role="alert" hidden>
+              <span id="staff-login-err-text"></span>
+            </div>
+
+            <button type="submit" id="staff-signin-btn" class="btn btn--navy btn--lg btn--block">Sign In</button>
+          </form>
+
+          <hr class="divider" />
+          <footer class="row-between text-xs text-muted">
+            <a href="index.html">Back to Passenger Portal</a>
+            <a href="index.html#/contact">Need help?</a>
+          </footer>
+        </main>
+      </div>
+    </div>
+    <div id="modal-root" aria-live="polite"></div>
+    <div id="toast-root" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+    <div id="fullscreen-loader" class="fullscreen-loader" role="alert" aria-busy="true" hidden>
+      <div class="fullscreen-loader__panel">
+        <span class="spinner spinner--lg" aria-hidden="true"></span>
+        <p id="fullscreen-loader-text" class="fullscreen-loader__text">Refreshing location data...</p>
+      </div>
+    </div>
+
+    <!-- =====================================================================
+         STAFF PORTAL HTML5 PAGE TEMPLATES
+         ===================================================================== -->
+
+    <!-- STAFF PORTAL: 1. Staff Operations Dashboard (#/staff) -->
+    <template id="page-staff-dashboard">
+      <div class="s-shell">
+        <header class="s-header">
+          <div class="s-header__inner">
+            <a class="brand brand--light" href="#/staff"><span>GoRoute</span></a>
+            <nav class="s-nav" aria-label="Staff navigation">
+              <a href="#/staff" class="s-nav__link is-active">Dashboard</a>
+              <a href="#/staff/extra-time" class="s-nav__link">Extra-Time</a>
+              <a href="#/staff/emergencies" class="s-nav__link">Emergencies</a>
+              <a href="#/staff/verification" class="s-nav__link">Verification</a>
+              <a href="#/staff/profile" class="s-nav__link">Profile</a>
+            </nav>
+            <div class="row-wrap s-hide-mobile">
+              <a href="index.html" class="s-nav__link">Passenger View</a>
+              <button type="button" class="btn btn--secondary btn--sm">Sign Out</button>
+            </div>
+          </div>
+        </header>
+
+        <main class="s-main">
+          <div class="s-page-head">
+            <div>
+              <h1 class="s-page-title">Staff Operations Dashboard</h1>
+              <p class="s-page-sub">Assigned trip and passenger assistance overview</p>
+            </div>
+            <span class="badge badge--success">Online</span>
+          </div>
+
+          <section class="s-kpi-grid" aria-label="Assignment and inbox summary">
+            <article class="s-kpi"><h2 class="s-kpi__label">Assigned Bus</h2><div class="s-kpi__value mono">TN-01-N-4021</div></article>
+            <article class="s-kpi"><h2 class="s-kpi__label">Active Trip</h2><div class="s-kpi__value mono">TRP-G4021-AM</div></article>
+            <article class="s-kpi"><h2 class="s-kpi__label">Pending Extra-Time</h2><div class="s-kpi__value">0</div></article>
+            <article class="s-kpi"><h2 class="s-kpi__label">Pending Emergencies</h2><div class="s-kpi__value">0</div></article>
+          </section>
+
+          <div class="s-inbox-grid mt-6">
+            <section class="card stack-sm">
+              <div class="card__header"><h2 class="card__title">Extra-Time Requests</h2><a href="#/staff/extra-time" class="btn btn--secondary btn--sm">Open Inbox</a></div>
+              <p class="text-sm text-muted">Latest passenger boarding delay notices.</p>
+            </section>
+            <section class="card stack-sm">
+              <div class="card__header"><h2 class="card__title">Emergency Requests</h2><a href="#/staff/emergencies" class="btn btn--danger-outline btn--sm">Open Inbox</a></div>
+              <p class="text-sm text-muted">Urgent onboard issue reports from passengers.</p>
+            </section>
+          </div>
+        </main>
+      </div>
+    </template>
+
+    <!-- STAFF PORTAL: 2. Extra-Time Requests Inbox (#/staff/extra-time) -->
+    <template id="page-staff-extra-time">
+      <div class="s-shell">
+        <header class="s-header">
+          <div class="s-header__inner">
+            <a class="brand brand--light" href="#/staff"><span>GoRoute</span></a>
+            <nav class="s-nav" aria-label="Staff navigation">
+              <a href="#/staff" class="s-nav__link">Dashboard</a>
+              <a href="#/staff/extra-time" class="s-nav__link is-active">Extra-Time</a>
+              <a href="#/staff/emergencies" class="s-nav__link">Emergencies</a>
+              <a href="#/staff/verification" class="s-nav__link">Verification</a>
+              <a href="#/staff/profile" class="s-nav__link">Profile</a>
+            </nav>
+          </div>
+        </header>
+
+        <main class="s-main">
+          <div class="s-page-head">
+            <div>
+              <h1 class="s-page-title">Extra-Time Requests Inbox</h1>
+              <p class="s-page-sub">Review passenger assistance requests and update boarding decisions.</p>
+            </div>
+            <div class="segmented" role="tablist" aria-label="Filter requests by status">
+              <button type="button" class="segmented__btn is-active">All</button>
+              <button type="button" class="segmented__btn">Pending</button>
+              <button type="button" class="segmented__btn">Approved</button>
+              <button type="button" class="segmented__btn">Declined</button>
+            </div>
+          </div>
+
+          <section class="s-request-list" aria-label="Extra-time requests">
+            <article class="s-request-card">
+              <div class="s-request-card__top">
+                <div><h2>Passenger Request</h2><p class="meta-line mt-1">TN01N4021 · +5 minutes</p></div>
+                <span class="badge badge--warning">Pending</span>
+              </div>
+              <div class="ref-pair">
+                <div><div class="ref-pair__label">Request Reference ID</div><div class="ref-pair__val">REQ-SAMPLE-001</div></div>
+                <div><div class="ref-pair__label">Passenger / Ticket Reference ID</div><div class="ref-pair__val">TKT-4021-552</div></div>
+              </div>
+              <div class="s-request-card__footer">
+                <span class="text-xs text-muted">Verification source: Ticket machine feed</span>
+                <div class="row-wrap">
+                  <button type="button" class="btn btn--secondary btn--sm">View Details</button>
+                  <button type="button" class="btn btn--success btn--sm">Approve</button>
+                  <button type="button" class="btn btn--danger-outline btn--sm">Decline</button>
+                </div>
+              </div>
+            </article>
+          </section>
+        </main>
+      </div>
+    </template>
+
+    <!-- STAFF PORTAL: 3. Emergency Reports Inbox (#/staff/emergencies) -->
+    <template id="page-staff-emergencies">
+      <div class="s-shell">
+        <header class="s-header">
+          <div class="s-header__inner">
+            <a class="brand brand--light" href="#/staff"><span>GoRoute</span></a>
+            <nav class="s-nav" aria-label="Staff navigation">
+              <a href="#/staff" class="s-nav__link">Dashboard</a>
+              <a href="#/staff/extra-time" class="s-nav__link">Extra-Time</a>
+              <a href="#/staff/emergencies" class="s-nav__link is-active">Emergencies</a>
+              <a href="#/staff/verification" class="s-nav__link">Verification</a>
+              <a href="#/staff/profile" class="s-nav__link">Profile</a>
+            </nav>
+          </div>
+        </header>
+
+        <main class="s-main">
+          <div class="s-page-head">
+            <div>
+              <h1 class="s-page-title">Emergency Reports Inbox</h1>
+              <p class="s-page-sub">Acknowledge urgent passenger reports and mark handled once resolved by crew.</p>
+            </div>
+          </div>
+
+          <section class="s-request-list" aria-label="Emergency reports">
+            <article class="s-request-card">
+              <div class="s-request-card__top">
+                <div><h2>Emergency Category</h2><p class="meta-line mt-1">Bus Number · Submitted Timestamp</p></div>
+                <span class="badge badge--danger">Pending</span>
+              </div>
+              <div class="s-request-card__footer">
+                <span class="text-xs mono text-muted">Report Ref: EMG-SAMPLE-001</span>
+                <div class="row-wrap">
+                  <button type="button" class="btn btn--secondary btn--sm">Details</button>
+                  <button type="button" class="btn btn--primary btn--sm">Acknowledge</button>
+                  <button type="button" class="btn btn--success btn--sm">Mark Handled</button>
+                </div>
+              </div>
+            </article>
+          </section>
+        </main>
+      </div>
+    </template>
+
+    <!-- STAFF PORTAL: 4. Passenger Verification Page (#/staff/verification) -->
+    <template id="page-staff-verification">
+      <div class="s-shell">
+        <header class="s-header">
+          <div class="s-header__inner">
+            <a class="brand brand--light" href="#/staff"><span>GoRoute</span></a>
+            <nav class="s-nav" aria-label="Staff navigation">
+              <a href="#/staff" class="s-nav__link">Dashboard</a>
+              <a href="#/staff/extra-time" class="s-nav__link">Extra-Time</a>
+              <a href="#/staff/emergencies" class="s-nav__link">Emergencies</a>
+              <a href="#/staff/verification" class="s-nav__link is-active">Verification</a>
+              <a href="#/staff/profile" class="s-nav__link">Profile</a>
+            </nav>
+          </div>
+        </header>
+
+        <main class="s-main">
+          <div class="s-page-head">
+            <div>
+              <h1 class="s-page-title">Passenger Verification</h1>
+              <p class="s-page-sub">Verify government ticket-machine feeds and private passenger booking lists.</p>
+            </div>
+            <div class="segmented" role="tablist" aria-label="Verification source">
+              <button type="button" class="segmented__btn is-active">Government Ticket Feed</button>
+              <button type="button" class="segmented__btn">Private Passenger List</button>
+            </div>
+          </div>
+
+          <div class="s-inbox-grid">
+            <section class="card stack-md">
+              <h2 class="card__title">Ticket Machine Records</h2>
+              <div class="table-wrap">
+                <table class="table">
+                  <thead>
+                    <tr><th>Ticket ID</th><th>Passenger Name</th><th>Bus</th><th>Request Match</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr><td class="mono">TKT-4021-552</td><td>Sample Passenger</td><td class="mono">TN01N4021</td><td>Verified</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <form class="card stack-md" novalidate>
+              <h2 class="card__title">Issue Ticket / Add Booking</h2>
+              <div class="form-field"><label for="tpl-tk-bus" class="form-label">Bus</label><select id="tpl-tk-bus" class="select"><option>TN-01-N-4021</option></select></div>
+              <div class="form-field"><label for="tpl-tk-id" class="form-label">Ticket / Booking Reference</label><input id="tpl-tk-id" class="input mono" /></div>
+              <div class="form-field"><label for="tpl-tk-name" class="form-label">Passenger Name</label><input id="tpl-tk-name" class="input" /></div>
+              <button type="submit" class="btn btn--primary">Record Verification Entry</button>
+            </form>
+          </div>
+        </main>
+      </div>
+    </template>
+
+    <!-- STAFF PORTAL: 5. Staff Profile & Password Update Page (#/staff/profile) -->
+    <template id="page-staff-profile">
+      <div class="s-shell">
+        <header class="s-header">
+          <div class="s-header__inner">
+            <a class="brand brand--light" href="#/staff"><span>GoRoute</span></a>
+            <nav class="s-nav" aria-label="Staff navigation">
+              <a href="#/staff" class="s-nav__link">Dashboard</a>
+              <a href="#/staff/extra-time" class="s-nav__link">Extra-Time</a>
+              <a href="#/staff/emergencies" class="s-nav__link">Emergencies</a>
+              <a href="#/staff/verification" class="s-nav__link">Verification</a>
+              <a href="#/staff/profile" class="s-nav__link is-active">Profile</a>
+            </nav>
+          </div>
+        </header>
+
+        <main class="s-main">
+          <div class="s-page-head">
+            <div><h1 class="s-page-title">Staff Profile</h1><p class="s-page-sub">Manage personal contact details and update your password</p></div>
+            <button type="button" class="btn btn--danger-outline btn--sm">Logout</button>
+          </div>
+
+          <div class="s-inbox-grid">
+            <form class="card stack-md">
+              <h2 class="card__title">Personal Details</h2>
+              <div class="form-field"><label for="tpl-sp-name" class="form-label">Full name</label><input id="tpl-sp-name" name="name" class="input" required /></div>
+              <div class="form-field"><label for="tpl-sp-email" class="form-label">Email address</label><input id="tpl-sp-email" name="email" type="email" class="input" required /></div>
+              <div class="form-field"><label for="tpl-sp-phone" class="form-label">Contact number</label><input id="tpl-sp-phone" name="phone" class="input" required /></div>
+              <button type="submit" class="btn btn--primary">Save Profile</button>
+            </form>
+
+            <form class="card stack-md">
+              <h2 class="card__title">Change Password</h2>
+              <div class="form-field"><label for="tpl-sp-cur" class="form-label">Current password</label><input id="tpl-sp-cur" type="password" class="input" required /></div>
+              <div class="form-field"><label for="tpl-sp-new" class="form-label">New password (min 8 chars)</label><input id="tpl-sp-new" type="password" class="input" required /></div>
+              <div class="form-field"><label for="tpl-sp-cfm" class="form-label">Confirm new password</label><input id="tpl-sp-cfm" type="password" class="input" required /></div>
+              <button type="submit" class="btn btn--secondary">Update Password</button>
+            </form>
+          </div>
+        </main>
+      </div>
+    </template>
+
+    <script type="module" src="/js/main.js"></script>
+  </body>
+</html>
