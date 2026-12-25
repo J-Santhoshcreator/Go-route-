@@ -1,0 +1,193 @@
+{
+  "entities": {
+    "AdminMember": {
+      "title": "AdminMember",
+      "description": "Trusted administrator record keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "role": { "type": "string", "enum": ["Admin"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile with isolated private metadata.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "role": { "type": "string", "enum": ["Passenger", "Staff", "Admin"] },
+        "staffId": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "Bus": {
+      "title": "Bus",
+      "description": "Public transit bus record with schedule, crew references, and live telemetry summary.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "busNumber": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[A-Z0-9\\-]+$" },
+        "displayCode": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "type": { "type": "string", "enum": ["Government", "Private"] },
+        "origin": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "destination": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "departureTime": { "type": "string", "maxLength": 20 },
+        "tripStatus": { "type": "string", "enum": ["On Time", "Boarding", "Delayed", "Completed"] },
+        "activeTripCode": { "type": "string", "maxLength": 40 },
+        "routeId": { "type": "string", "maxLength": 64 },
+        "driverId": { "type": "string", "maxLength": 40 },
+        "conductorId": { "type": "string", "maxLength": 40 },
+        "active": { "type": "boolean" },
+        "qrActive": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "busNumber", "type", "origin", "destination", "active", "qrActive", "updatedAt"]
+    },
+    "BusLocation": {
+      "title": "BusLocation",
+      "description": "Latest GPS coordinates and status for a bus.",
+      "type": "object",
+      "properties": {
+        "busNumber": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[A-Z0-9\\-]+$" },
+        "status": { "type": "string", "enum": ["live", "stale", "unavailable", "disconnected"] },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "accuracy": { "type": "number" },
+        "currentLabel": { "type": "string", "maxLength": 200 },
+        "reportedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["busNumber", "status", "reportedByUid", "updatedAt"]
+    },
+    "Route": {
+      "title": "Route",
+      "description": "Ordered transit corridor with stops.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "origin": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "destination": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "distanceKm": { "type": "number" },
+        "stops": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "origin", "destination", "distanceKm", "stops", "updatedAt"]
+    },
+    "ExtraTimeRequest": {
+      "title": "ExtraTimeRequest",
+      "description": "Passenger boarding extra-time request owned by submitter UID and reviewable by staff/admin.",
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string", "minLength": 4, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deviceId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "busNumber": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[A-Z0-9\\-]+$" },
+        "passengerName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "passengerRef": { "type": "string", "minLength": 3, "maxLength": 64 },
+        "minutesRequested": { "type": "number" },
+        "reason": { "type": "string", "minLength": 5, "maxLength": 500 },
+        "status": { "type": "string", "enum": ["Pending", "Acknowledged", "Approved", "Declined"] },
+        "verificationStatus": { "type": "string", "enum": ["Verified", "Pending", "Not Verified"] },
+        "staffNote": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requestId", "ownerUid", "busNumber", "passengerName", "passengerRef", "minutesRequested", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "EmergencyReport": {
+      "title": "EmergencyReport",
+      "description": "Urgent passenger incident report linked to a bus.",
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string", "minLength": 4, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "busNumber": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[A-Z0-9\\-]+$" },
+        "category": { "type": "string", "minLength": 3, "maxLength": 100 },
+        "passengerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "minLength": 8, "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["Pending", "Acknowledged", "Handled"] },
+        "staffNote": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requestId", "ownerUid", "busNumber", "category", "passengerName", "description", "status", "createdAt", "updatedAt"]
+    },
+    "ContactMessage": {
+      "title": "ContactMessage",
+      "description": "Passenger support inquiry (PII isolated to owner and admins).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 4, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "topic": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "message": { "type": "string", "minLength": 10, "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["Unread", "Read", "Resolved"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "name", "email", "topic", "message", "status", "createdAt", "updatedAt"]
+    },
+    "StaffInvite": {
+      "title": "StaffInvite",
+      "description": "Admin-managed staff email authorization record enabling verified Google sign-in staff to publish GPS updates.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "staffId": { "type": "string", "minLength": 2, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["Staff"] },
+        "status": { "type": "string", "enum": ["Active", "Inactive"] },
+        "assignedBusNumber": { "type": "string", "maxLength": 24 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "staffId", "role", "status", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminMember" },
+      "description": "Verified administrator documents keyed by UID."
+    },
+    "/staffEmails/{emailKey}": {
+      "schema": { "$ref": "#/entities/StaffInvite" },
+      "description": "Admin-managed staff authorization records keyed by normalized lowercase email."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user profiles isolated to the owner or admins."
+    },
+    "/buses/{busId}": {
+      "schema": { "$ref": "#/entities/Bus" },
+      "description": "Active transit bus fleet records."
+    },
+    "/locations/{busNumber}": {
+      "schema": { "$ref": "#/entities/BusLocation" },
+      "description": "Latest live GPS location coordinates per bus."
+    },
+    "/routes/{routeId}": {
+      "schema": { "$ref": "#/entities/Route" },
+      "description": "Transit route definitions and ordered stops."
+    },
+    "/extraTimeRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/ExtraTimeRequest" },
+      "description": "Passenger boarding extra-time requests."
+    },
+    "/emergencyReports/{reportId}": {
+      "schema": { "$ref": "#/entities/EmergencyReport" },
+      "description": "Urgent onboard emergency reports."
+    },
+    "/contactMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/ContactMessage" },
+      "description": "Support inquiries from passengers and operators."
+    }
+  }
+}

@@ -7,6 +7,7 @@
  */
 import { APP_CONFIG } from '../config.js';
 import {
+  fetchRequestStatus,
   getBusDetailsSync,
   lookupBus,
   refreshLiveLocation,
@@ -15,6 +16,7 @@ import {
   submitExtraTimeRequest,
 } from '../api.js';
 import { icons } from '../icons.js';
+import { onLocationUpdate } from '../realtime.js';
 import { addTrackedRequestId, getOrCreateDeviceId, getState, getTrackedRequestIds } from '../store.js';
 import {
   hideFullscreenLoader,
@@ -40,8 +42,13 @@ import {
 } from '../utils.js';
 
 let activeMapHandle = null;
+let stopLocationListener = null;
 
 function destroyMap() {
+  if (typeof stopLocationListener === 'function') {
+    stopLocationListener();
+    stopLocationListener = null;
+  }
   if (activeMapHandle && typeof activeMapHandle.destroy === 'function') {
     activeMapHandle.destroy();
   }
@@ -200,7 +207,7 @@ export function renderLookupPage(root, navigate) {
 
           <hr class="divider" />
           <div>
-            <p class="text-xs text-muted">Available demonstration buses:</p>
+            <p class="text-xs text-muted">Available buses:</p>
             <div class="p-quick-list">
               ${sampleBuses
                 .map(
@@ -240,7 +247,7 @@ export function renderLookupPage(root, navigate) {
               <a href="#/privacy">Privacy Policy</a>
             </div>
             <p class="text-xs text-muted">
-              Demonstration mode is active. Live GPS coordinates and automated verification require the Flask backend connection.
+              Connected to the live GoRoute backend with real-time Socket.IO updates, Firebase verification, and OpenStreetMap route mapping.
             </p>
           </div>
         </aside>
@@ -352,26 +359,26 @@ function openQrScannerModal(navigate) {
       });
       observer.observe(document.body, { childList: true, subtree: true });
 
-      const goToBus = (raw) => {
+      const goToBus = async (raw) => {
         const cleaned = normalizeBusNumber(raw.replace(/^GOROUTE:/i, ''));
         if (!cleaned) {
           showToast({ title: 'Enter a bus number', message: 'Please enter a valid bus number.', type: 'warning' });
           return;
         }
-        const exists = getBusDetailsSync(cleaned);
-        if (!exists) {
+        try {
+          const exists = getBusDetailsSync(cleaned) || (await lookupBus(cleaned));
+          if (!exists.qrActive) {
+            statusText.textContent = `QR code for ${exists.displayCode} is currently deactivated by administration.`;
+            statusText.style.color = 'var(--color-danger)';
+            return;
+          }
+          stopCamera();
+          cleanup();
+          navigate(`#/bus/${encodeURIComponent(exists.busNumber)}`);
+        } catch {
           statusText.textContent = `No bus found matching "${cleaned}". Check the number and try again.`;
           statusText.style.color = 'var(--color-danger)';
-          return;
         }
-        if (!exists.qrActive) {
-          statusText.textContent = `QR code for ${exists.displayCode} is currently deactivated by administration.`;
-          statusText.style.color = 'var(--color-danger)';
-          return;
-        }
-        stopCamera();
-        cleanup();
-        navigate(`#/bus/${encodeURIComponent(exists.busNumber)}`);
       };
 
       manualBtn.addEventListener('click', () => goToBus(manualInput.value));
@@ -438,45 +445,47 @@ function openQrScannerModal(navigate) {
 }
 
 /* ---------- 4.2 Focused Passenger Bus Home Page ---------- */
-export function renderBusHomePage(root, busNumber, navigate) {
+export async function renderBusHomePage(root, busNumber, navigate) {
   destroyMap();
-  // Show skeleton briefly while loading
-  root.innerHTML = renderPassengerLayout({
-    activeTab: 'home',
-    busNumber,
-    showBottomNav: true,
-    contentHtml: renderBusSkeleton(),
-  });
-
-  setTimeout(() => {
-    const bus = getBusDetailsSync(busNumber);
-    if (!bus) {
+  let bus = getBusDetailsSync(busNumber);
+  if (!bus) {
+    root.innerHTML = renderPassengerLayout({
+      activeTab: 'home',
+      busNumber,
+      showBottomNav: true,
+      contentHtml: renderBusSkeleton(),
+    });
+    try {
+      bus = await lookupBus(busNumber);
+    } catch {
       renderBusNotFound(root, busNumber);
       return;
     }
+  }
 
-    const loc = bus.location || {};
+  const drawHome = (currentBus) => {
+    const loc = currentBus.location || {};
     const locStatusText = formatLocationStatus(loc.status);
-    const stops = bus.route?.stops || [];
+    const stops = currentBus.route?.stops || [];
     const keyStops = stops.length > 3 ? [stops[0], stops[Math.floor(stops.length / 2)], stops[stops.length - 1]] : stops;
 
     root.innerHTML = renderPassengerLayout({
       activeTab: 'home',
-      busNumber: bus.busNumber,
+      busNumber: currentBus.busNumber,
       showBottomNav: true,
       contentHtml: `
         <section class="p-bus-header" aria-label="Selected bus overview">
           <div class="p-bus-header__top">
             <div>
               <div class="row-wrap">
-                <span class="p-bus-number">${escapeHtml(bus.displayCode || bus.busNumber)}</span>
-                <span class="badge p-badge-light">${escapeHtml(bus.type)}</span>
-                <span class="badge p-badge-light">${escapeHtml(bus.tripStatus)}</span>
+                <span class="p-bus-number">${escapeHtml(currentBus.displayCode || currentBus.busNumber)}</span>
+                <span class="badge p-badge-light">${escapeHtml(currentBus.type)}</span>
+                <span class="badge p-badge-light">${escapeHtml(currentBus.tripStatus)}</span>
               </div>
               <div class="p-bus-route-headline mt-2">
-                <span>${escapeHtml(bus.origin)}</span>
+                <span>${escapeHtml(currentBus.origin)}</span>
                 ${icons.arrowRight(16)}
-                <span>${escapeHtml(bus.destination)}</span>
+                <span>${escapeHtml(currentBus.destination)}</span>
               </div>
             </div>
             <a href="#/" class="btn btn--secondary btn--sm">Change Bus</a>
@@ -485,51 +494,51 @@ export function renderBusHomePage(root, busNumber, navigate) {
           <div class="p-bus-header__meta">
             <div>
               <div class="p-bus-stat-label">Departure</div>
-              <div class="p-bus-stat-value tabular">${escapeHtml(bus.departureTime)}</div>
+              <div class="p-bus-stat-value tabular">${escapeHtml(currentBus.departureTime)}</div>
             </div>
             <div>
               <div class="p-bus-stat-label">Location Status</div>
-              <div class="p-bus-stat-value">${escapeHtml(locStatusText)}</div>
+              <div class="p-bus-stat-value" id="home-loc-status">${escapeHtml(locStatusText)}</div>
             </div>
             <div>
               <div class="p-bus-stat-label">Last Updated</div>
-              <div class="p-bus-stat-value tabular">${escapeHtml(formatRelativeTime(loc.lastUpdated))}</div>
+              <div class="p-bus-stat-value tabular" id="home-loc-updated">${escapeHtml(formatRelativeTime(loc.lastUpdated))}</div>
             </div>
           </div>
         </section>
 
-        ${renderBusAnimation(bus)}
+        ${renderBusAnimation(currentBus)}
 
         <div class="p-bus-grid">
           <section class="card" aria-label="Assigned bus staff">
             <div class="card__header">
               <h2 class="card__title">Assigned Crew</h2>
-              <span class="text-xs text-muted">${escapeHtml(bus.type)} service</span>
+              <span class="text-xs text-muted">${escapeHtml(currentBus.type)} service</span>
             </div>
             <div>
               <div class="staff-row">
                 <div>
                   <div class="staff-row__role">Driver</div>
-                  <div class="staff-row__name">${escapeHtml(bus.driver?.fullName || 'Not assigned')}</div>
+                  <div class="staff-row__name">${escapeHtml(currentBus.driver?.fullName || 'Not assigned')}</div>
                   <div class="text-xs text-muted mt-1">
-                    ${escapeHtml(maskContact(bus.driver?.phone))}
+                    ${escapeHtml(maskContact(currentBus.driver?.phone))}
                   </div>
                 </div>
-                <span class="badge ${statusBadgeClass(bus.driver?.licenceStatus || 'Pending')}">
-                  ${escapeHtml(bus.driver?.licenceStatus || 'Pending')}
+                <span class="badge ${statusBadgeClass(currentBus.driver?.licenceStatus || 'Pending')}">
+                  ${escapeHtml(currentBus.driver?.licenceStatus || 'Pending')}
                 </span>
               </div>
 
               <div class="staff-row">
                 <div>
                   <div class="staff-row__role">Conductor</div>
-                  <div class="staff-row__name">${escapeHtml(bus.conductor?.fullName || 'Not assigned')}</div>
+                  <div class="staff-row__name">${escapeHtml(currentBus.conductor?.fullName || 'Not assigned')}</div>
                   <div class="text-xs text-muted mt-1">
-                    ${escapeHtml(maskContact(bus.conductor?.phone))}
+                    ${escapeHtml(maskContact(currentBus.conductor?.phone))}
                   </div>
                 </div>
-                <span class="badge ${statusBadgeClass(bus.conductor?.verificationStatus || 'Pending')}">
-                  ${escapeHtml(bus.conductor?.verificationStatus || 'Pending')}
+                <span class="badge ${statusBadgeClass(currentBus.conductor?.verificationStatus || 'Pending')}">
+                  ${escapeHtml(currentBus.conductor?.verificationStatus || 'Pending')}
                 </span>
               </div>
             </div>
@@ -541,13 +550,13 @@ export function renderBusHomePage(root, busNumber, navigate) {
           <section class="card" aria-label="Route and location details">
             <div class="card__header">
               <h2 class="card__title">Route &amp; Location</h2>
-              <span class="badge ${statusBadgeClass(loc.status)}">${escapeHtml(locStatusText)}</span>
+              <span class="badge ${statusBadgeClass(loc.status)}" id="home-loc-badge">${escapeHtml(locStatusText)}</span>
             </div>
 
             <div class="stack-md">
               <div>
                 <div class="kv-item__label">Route Name</div>
-                <div class="kv-item__value">${escapeHtml(bus.route?.name || `${bus.origin} to ${bus.destination}`)}</div>
+                <div class="kv-item__value">${escapeHtml(currentBus.route?.name || `${currentBus.origin} to ${currentBus.destination}`)}</div>
               </div>
 
               <div>
@@ -564,11 +573,11 @@ export function renderBusHomePage(root, busNumber, navigate) {
 
               <div>
                 <div class="kv-item__label">Current Feed</div>
-                <div class="kv-item__value">${escapeHtml(loc.currentLabel || 'Location feed unavailable')}</div>
+                <div class="kv-item__value" id="home-loc-feed">${escapeHtml(loc.currentLabel || 'Location feed unavailable')}</div>
               </div>
 
               <div class="row-wrap">
-                <a href="#/bus/${encodeURIComponent(bus.busNumber)}/route" class="btn btn--primary">
+                <a href="#/bus/${encodeURIComponent(currentBus.busNumber)}/route" class="btn btn--primary">
                   ${icons.mapPin(16)}
                   <span>View Live Location</span>
                 </a>
@@ -588,28 +597,58 @@ export function renderBusHomePage(root, busNumber, navigate) {
       refreshBtn.addEventListener('click', async () => {
         showFullscreenLoader('Refreshing bus location...');
         try {
-          const updated = await refreshLiveLocation(bus.busNumber);
+          const updated = await refreshLiveLocation(currentBus.busNumber);
           showToast({
             title: updated?.status === 'live' ? 'Location refreshed' : `Status: ${formatLocationStatus(updated?.status)}`,
             message: updated?.currentLabel || 'Latest available location status displayed.',
             type: updated?.status === 'live' ? 'success' : 'warning',
           });
-          renderBusHomePage(root, bus.busNumber, navigate);
+          const latest = getBusDetailsSync(currentBus.busNumber) || currentBus;
+          drawHome(latest);
         } finally {
           hideFullscreenLoader();
         }
       });
     }
-  }, 180);
+  };
+
+  drawHome(bus);
+  stopLocationListener = onLocationUpdate((payload) => {
+    if (normalizeBusNumber(payload?.busNumber) !== normalizeBusNumber(bus.busNumber)) return;
+    const latest = getBusDetailsSync(bus.busNumber);
+    if (!latest) return;
+    const statusEl = root.querySelector('#home-loc-status');
+    const updatedEl = root.querySelector('#home-loc-updated');
+    const badgeEl = root.querySelector('#home-loc-badge');
+    const feedEl = root.querySelector('#home-loc-feed');
+    const stText = formatLocationStatus(payload.location?.status);
+    if (statusEl) statusEl.textContent = stText;
+    if (updatedEl) updatedEl.textContent = formatRelativeTime(payload.location?.lastUpdated);
+    if (badgeEl) {
+      badgeEl.textContent = stText;
+      badgeEl.className = `badge ${statusBadgeClass(payload.location?.status)}`;
+    }
+    if (feedEl) feedEl.textContent = payload.location?.currentLabel || 'Location feed active';
+  });
 }
 
 /* ---------- 4.4 Government Route Timeline / 4.5 Private Destination + Live Map ---------- */
-export function renderRoutePage(root, busNumber) {
+export async function renderRoutePage(root, busNumber) {
   destroyMap();
-  const bus = getBusDetailsSync(busNumber);
+  let bus = getBusDetailsSync(busNumber);
   if (!bus) {
-    renderBusNotFound(root, busNumber);
-    return;
+    root.innerHTML = renderPassengerLayout({
+      activeTab: 'route',
+      busNumber,
+      showBottomNav: true,
+      contentHtml: renderBusSkeleton(),
+    });
+    try {
+      bus = await lookupBus(busNumber);
+    } catch {
+      renderBusNotFound(root, busNumber);
+      return;
+    }
   }
 
   const route = bus.route;
@@ -773,7 +812,7 @@ export function renderRoutePage(root, busNumber) {
               <button type="button" id="map-zoom-in" class="glass-icon-btn" aria-label="Zoom in">${icons.plus(16)}</button>
               <button type="button" id="map-recenter" class="glass-icon-btn" aria-label="Center on bus">${icons.locate(16)}</button>
             </div>
-            <div class="map-status-overlay">
+            <div id="map-status-overlay" class="map-status-overlay">
               <strong>${escapeHtml(formatLocationStatus(loc.status))}</strong>
               <span aria-hidden="true"> · </span>
               <span>Updated ${escapeHtml(formatRelativeTime(loc.lastUpdated))}</span>
@@ -799,6 +838,17 @@ export function renderRoutePage(root, busNumber) {
     route,
     selectedStopId: selectedInitial,
     onSelectStop: (id) => setSelectedStopUI(id),
+  });
+
+  stopLocationListener = onLocationUpdate((payload) => {
+    if (normalizeBusNumber(payload?.busNumber) !== normalizeBusNumber(bus.busNumber)) return;
+    if (activeMapHandle && typeof activeMapHandle.updateBusLocation === 'function') {
+      activeMapHandle.updateBusLocation(payload.location, bus);
+    }
+    const overlay = root.querySelector('#map-status-overlay');
+    if (overlay && payload.location) {
+      overlay.innerHTML = `<strong>${escapeHtml(formatLocationStatus(payload.location.status))}</strong><span aria-hidden="true"> · </span><span>Updated ${escapeHtml(formatRelativeTime(payload.location.lastUpdated))}</span>`;
+    }
   });
 
   root.querySelectorAll('[data-stop-btn]').forEach((btn) => {
@@ -1171,7 +1221,7 @@ export function renderRequestStatusPage(root, busNumber) {
       `,
     });
 
-    root.querySelector('#req-ref-lookup-form').addEventListener('submit', (e) => {
+    root.querySelector('#req-ref-lookup-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       lookupError = '';
       const id = e.currentTarget.requestId.value.trim().toUpperCase();
@@ -1180,11 +1230,21 @@ export function renderRequestStatusPage(root, busNumber) {
         draw();
         return;
       }
-      const match = getState().extraTimeRequests.find(
+      let match = getState().extraTimeRequests.find(
         (r) =>
           String(r.requestId).toUpperCase() === id &&
           normalizeBusNumber(r.busNumber) === normalizeBusNumber(bus.busNumber)
       );
+      if (!match) {
+        try {
+          const fetched = await fetchRequestStatus(id);
+          if (fetched && normalizeBusNumber(fetched.busNumber) === normalizeBusNumber(bus.busNumber)) {
+            match = fetched;
+          }
+        } catch {
+          // ignore not-found lookup error and display inline message below
+        }
+      }
       if (!match) {
         lookupError = `No request found with ID "${id}" on bus ${bus.displayCode || bus.busNumber}.`;
         draw();
@@ -1486,9 +1546,12 @@ export function renderContactPage(root) {
       form.reset();
       showToast({
         title: 'Message submitted',
-        message: `Reference ${saved.id} recorded in demo mode.`,
+        message: `Reference ${saved.id} sent to fleet administrators.`,
         type: 'success',
       });
+    } catch (err) {
+      errEl.textContent = err.message || 'Could not submit contact message.';
+      errEl.hidden = false;
     } finally {
       setButtonLoading(btn, false);
     }
@@ -1509,7 +1572,7 @@ export function renderPrivacyPage(root) {
     },
     {
       title: '3. Location Permission',
-      body: 'Location data shown for buses originates from connected transit tracking feeds on the backend. Browser geolocation is never accessed without explicit user consent and is used only when optional map centering is enabled.',
+      body: 'Location data shown for buses originates from authorized transit staff devices using explicit Browser Geolocation permission. Passengers never need to share GPS coordinates unless optional map centering is requested.',
     },
     {
       title: '4. Passenger Information',
@@ -1525,7 +1588,7 @@ export function renderPrivacyPage(root) {
     },
     {
       title: '7. Data Security',
-      body: 'Passwords are never stored in browser localStorage. Production deployments connected to the Python Flask and MySQL backend must enforce HTTPS, hashed passwords, parameterized SQL queries, and role-based access control.',
+      body: 'Passwords and auth tokens are never stored in browser localStorage. Server endpoints and Firebase Authentication enforce hashed credentials, signed session verification, and role-based access control.',
     },
     {
       title: '8. Contact Information',

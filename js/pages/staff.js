@@ -6,8 +6,13 @@
 import { APP_CONFIG } from '../config.js';
 import {
   changeStaffPassword,
+  claimStaffPassword,
   getBusDetailsSync,
+  hydrateStaffInbox,
   loginStaff,
+  loginStaffWithFirebase,
+  logoutStaffSession,
+  pushStaffLiveLocation,
   staffAddPrivateBooking,
   staffIssueGovtTicket,
   updateEmergencyStatus,
@@ -15,7 +20,7 @@ import {
   updateStaffProfile,
 } from '../api.js';
 import { icons } from '../icons.js';
-import { clearSession, getSession, getState } from '../store.js';
+import { getSession, getState } from '../store.js';
 import {
   openModal,
   renderBrand,
@@ -29,6 +34,27 @@ import {
   normalizeBusNumber,
   statusBadgeClass,
 } from '../utils.js';
+
+let hydratedStaffId = null;
+let geoWatchId = null;
+let lastGeoPushMs = 0;
+let geoState = {
+  active: false,
+  busNumber: '',
+  lat: null,
+  lng: null,
+  accuracy: null,
+  timestamp: null,
+  error: '',
+};
+
+function stopStaffGeolocation() {
+  if (geoWatchId !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+    navigator.geolocation.clearWatch(geoWatchId);
+  }
+  geoWatchId = null;
+  geoState = { ...geoState, active: false };
+}
 
 function renderStaffShell(activeSection, session, contentHtml) {
   const s = getState();
@@ -68,8 +94,10 @@ function renderStaffShell(activeSection, session, contentHtml) {
 }
 
 function wireLogout(root, navigate) {
-  root.querySelector('#staff-logout-btn')?.addEventListener('click', () => {
-    clearSession();
+  root.querySelector('#staff-logout-btn')?.addEventListener('click', async () => {
+    stopStaffGeolocation();
+    hydratedStaffId = null;
+    await logoutStaffSession();
     showToast({ title: 'Signed out', message: 'You have exited the staff portal.', type: 'info' });
     navigate('#/staff/login');
   });
@@ -77,84 +105,142 @@ function wireLogout(root, navigate) {
 
 /* ---------- 7.1 Staff Login (NO hardcoded credentials displayed) ---------- */
 export function renderStaffLoginPage(root, navigate) {
-  root.innerHTML = `
-    <div class="s-login-page">
-      <div class="s-login-card">
-        <div class="s-login-card__head">
-          ${renderBrand({ href: '#/' })}
-          <h1 class="s-login-card__title">Staff Sign In</h1>
-          <p class="s-login-card__desc">Access your assigned bus trip, passenger requests, and emergency alerts.</p>
-        </div>
+  let claimMode = false;
 
-        <form id="staff-login-form" class="stack-md" novalidate>
-          <div class="form-field">
-            <label for="st-id" class="form-label">Staff ID</label>
-            <input id="st-id" name="staffId" type="text" class="input mono" autocomplete="username" required />
+  const drawLogin = (prefillId = '') => {
+    root.innerHTML = `
+      <div class="s-login-page">
+        <div class="s-login-card">
+          <div class="s-login-card__head">
+            ${renderBrand({ href: '#/' })}
+            <h1 class="s-login-card__title">${claimMode ? 'Claim Staff Account' : 'Staff Sign In'}</h1>
+            <p class="s-login-card__desc">
+              ${
+                claimMode
+                  ? 'First-time setup: enter your assigned Staff ID and choose a password (min 6 characters).'
+                  : 'Access your assigned bus trip, passenger requests, GPS sharing, and emergency alerts.'
+              }
+            </p>
           </div>
 
-          <div class="form-field">
-            <label for="st-pw" class="form-label">Password</label>
-            <div class="input-with-action">
-              <input id="st-pw" name="password" type="password" class="input" autocomplete="current-password" required />
-              <button type="button" id="toggle-pw-btn" class="input-with-action__btn" aria-label="Show password">
-                ${icons.eye(17)}
-              </button>
+          <form id="staff-login-form" class="stack-md" novalidate>
+            <div class="form-field">
+              <label for="st-id" class="form-label">Staff ID</label>
+              <input id="st-id" name="staffId" type="text" class="input mono" autocomplete="username" value="${escapeHtml(prefillId)}" required />
             </div>
+
+            <div class="form-field">
+              <label for="st-pw" class="form-label">${claimMode ? 'Create Password (min 6 chars)' : 'Password'}</label>
+              <div class="input-with-action">
+                <input id="st-pw" name="password" type="password" class="input" autocomplete="${claimMode ? 'new-password' : 'current-password'}" required />
+                <button type="button" id="toggle-pw-btn" class="input-with-action__btn" aria-label="Show password">
+                  ${icons.eye(17)}
+                </button>
+              </div>
+            </div>
+
+            <div id="staff-login-err" class="alert alert--danger" role="alert" hidden>
+              ${icons.xCircle(17)}
+              <span id="staff-login-err-text"></span>
+            </div>
+
+            <button type="submit" id="staff-signin-btn" class="btn btn--navy btn--lg btn--block">
+              ${claimMode ? 'Set Password & Sign In' : 'Sign In'}
+            </button>
+          </form>
+
+          <div class="stack-sm mt-4">
+            <button type="button" id="staff-google-btn" class="btn btn--secondary btn--block">
+              ${icons.shield(16)}
+              <span>Sign in with Google (Firebase)</span>
+            </button>
+            <button type="button" id="staff-toggle-claim-btn" class="btn btn--ghost btn--sm btn--block">
+              ${claimMode ? 'Already set a password? Back to Sign In' : 'First-time staff user? Set your password'}
+            </button>
           </div>
 
-          <div id="staff-login-err" class="alert alert--danger" role="alert" hidden>
-            ${icons.xCircle(17)}
-            <span id="staff-login-err-text"></span>
+          <hr class="divider" />
+          <div class="row-between text-xs text-muted">
+            <a href="#/">Back to Passenger Portal</a>
+            <a href="#/contact">Need help?</a>
           </div>
-
-          <button type="submit" id="staff-signin-btn" class="btn btn--navy btn--lg btn--block">Sign In</button>
-        </form>
-
-        <hr class="divider" />
-        <div class="row-between text-xs text-muted">
-          <a href="#/">Back to Passenger Portal</a>
-          <a href="#/contact">Need help?</a>
         </div>
       </div>
-    </div>
-  `;
+    `;
 
-  const pwInput = root.querySelector('#st-pw');
-  const toggleBtn = root.querySelector('#toggle-pw-btn');
-  toggleBtn.addEventListener('click', () => {
-    const showing = pwInput.type === 'text';
-    pwInput.type = showing ? 'password' : 'text';
-    toggleBtn.innerHTML = showing ? icons.eye(17) : icons.eyeOff(17);
-    toggleBtn.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
-  });
+    const pwInput = root.querySelector('#st-pw');
+    const toggleBtn = root.querySelector('#toggle-pw-btn');
+    toggleBtn.addEventListener('click', () => {
+      const showing = pwInput.type === 'text';
+      pwInput.type = showing ? 'password' : 'text';
+      toggleBtn.innerHTML = showing ? icons.eye(17) : icons.eyeOff(17);
+      toggleBtn.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
+    });
 
-  const form = root.querySelector('#staff-login-form');
-  const errBox = root.querySelector('#staff-login-err');
-  const errText = root.querySelector('#staff-login-err-text');
-  const submitBtn = root.querySelector('#staff-signin-btn');
+    const form = root.querySelector('#staff-login-form');
+    const errBox = root.querySelector('#staff-login-err');
+    const errText = root.querySelector('#staff-login-err-text');
+    const submitBtn = root.querySelector('#staff-signin-btn');
 
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    errBox.hidden = true;
-    const staffId = form.staffId.value.trim();
-    const password = form.password.value;
-    if (!staffId || !password) {
-      errText.textContent = 'Please enter both your Staff ID and password.';
-      errBox.hidden = false;
-      return;
-    }
-    setButtonLoading(submitBtn, true, 'Signing in...');
-    try {
-      const session = await loginStaff(staffId, password);
-      showToast({ title: `Welcome, ${session.name}`, message: `${session.role} portal ready.`, type: 'success' });
-      navigate('#/staff');
-    } catch (err) {
-      errText.textContent = err.message || 'Authentication failed. Please try again.';
-      errBox.hidden = false;
-    } finally {
-      setButtonLoading(submitBtn, false);
-    }
-  });
+    root.querySelector('#staff-toggle-claim-btn').addEventListener('click', () => {
+      claimMode = !claimMode;
+      drawLogin(form.staffId.value.trim());
+    });
+
+    root.querySelector('#staff-google-btn').addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      errBox.hidden = true;
+      setButtonLoading(btn, true, 'Connecting Google...');
+      try {
+        const session = await loginStaffWithFirebase();
+        showToast({ title: `Welcome, ${session.name}`, message: `Signed in via Google (${session.role}).`, type: 'success' });
+        navigate('#/staff');
+      } catch (err) {
+        errText.textContent = err.message || 'Google sign-in failed.';
+        errBox.hidden = false;
+      } finally {
+        setButtonLoading(btn, false);
+      }
+    });
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      errBox.hidden = true;
+      const staffId = form.staffId.value.trim();
+      const password = form.password.value;
+      if (!staffId || !password) {
+        errText.textContent = 'Please enter both your Staff ID and password.';
+        errBox.hidden = false;
+        return;
+      }
+      setButtonLoading(submitBtn, true, claimMode ? 'Setting password...' : 'Signing in...');
+      try {
+        const session = claimMode
+          ? await claimStaffPassword(staffId, password)
+          : await loginStaff(staffId, password);
+        showToast({ title: `Welcome, ${session.name}`, message: `${session.role} portal ready.`, type: 'success' });
+        navigate('#/staff');
+      } catch (err) {
+        if (err.payload?.needsClaim && !claimMode) {
+          claimMode = true;
+          drawLogin(staffId);
+          const nextErrBox = root.querySelector('#staff-login-err');
+          const nextErrText = root.querySelector('#staff-login-err-text');
+          if (nextErrBox && nextErrText) {
+            nextErrText.textContent = err.message;
+            nextErrBox.hidden = false;
+          }
+          return;
+        }
+        errText.textContent = err.message || 'Authentication failed. Please try again.';
+        errBox.hidden = false;
+      } finally {
+        setButtonLoading(submitBtn, false);
+      }
+    });
+  };
+
+  drawLogin();
 }
 
 /* ---------- Main Staff Router Entry ---------- */
@@ -165,6 +251,23 @@ export function renderStaffSection(root, section, navigate) {
     return;
   }
 
+  if (hydratedStaffId !== session.staffId) {
+    hydratedStaffId = session.staffId;
+    hydrateStaffInbox()
+      .then(() => {
+        if (getSession()?.staffId === session.staffId) {
+          renderStaffView(root, session, section, navigate);
+        }
+      })
+      .catch(() => {
+        // Keep rendering local state if offline
+      });
+  }
+
+  renderStaffView(root, session, section, navigate);
+}
+
+function renderStaffView(root, session, section, navigate) {
   if (section === 'extra-time') {
     renderExtraTimeInbox(root, session, navigate);
   } else if (section === 'emergencies') {
@@ -178,14 +281,15 @@ export function renderStaffSection(root, section, navigate) {
   }
 }
 
-/* ---------- 7.2 Staff Dashboard ---------- */
+/* ---------- 7.2 Staff Dashboard + Browser Geolocation API GPS Broadcaster ---------- */
 function renderStaffDashboard(root, session, navigate) {
   const s = getState();
-  const bus = session.assignedBusNumber ? getBusDetailsSync(session.assignedBusNumber) : null;
+  const targetBusNum = geoState.busNumber || session.assignedBusNumber || s.buses[0]?.busNumber || '';
+  const bus = targetBusNum ? getBusDetailsSync(targetBusNum) : null;
   const connStatus = navigator.onLine
     ? APP_CONFIG.MODE === 'api'
-      ? 'Connected'
-      : 'Online (Demo Mode)'
+      ? 'Connected · Live'
+      : 'Online'
     : 'Offline';
 
   const pendingEt = s.extraTimeRequests.filter((r) => r.status === 'Pending');
@@ -223,6 +327,72 @@ function renderStaffDashboard(root, session, navigate) {
           <div class="s-kpi__label">Pending Emergencies</div>
           <div class="s-kpi__value" style="color:${pendingEmg.length ? 'var(--color-danger)' : 'var(--color-navy)'};">${pendingEmg.length}</div>
           <div class="s-kpi__sub">${s.emergencyReports.length} total reports</div>
+        </div>
+      </section>
+
+      <section class="card stack-md mt-6" aria-label="Live Bus GPS Sharing">
+        <div class="card__header" style="margin-bottom:0;">
+          <div>
+            <h2 class="card__title">Live Bus GPS Transmission (Geolocation API)</h2>
+            <p class="text-xs text-muted mt-1">
+              Uses browser Geolocation API after explicit device permission to broadcast live latitude, longitude, and accuracy to connected passengers.
+            </p>
+          </div>
+          <span id="geo-badge" class="badge ${geoState.active ? 'badge--success' : 'badge--neutral'}">
+            ${geoState.active ? 'Live Transmitting' : 'Inactive'}
+          </span>
+        </div>
+
+        <div class="form-grid">
+          <div class="form-field">
+            <label for="geo-bus-select" class="form-label">Target Bus</label>
+            <select id="geo-bus-select" class="select">
+              ${
+                s.buses.length
+                  ? s.buses
+                      .map(
+                        (b) =>
+                          `<option value="${escapeHtml(b.busNumber)}" ${normalizeBusNumber(targetBusNum) === normalizeBusNumber(b.busNumber) ? 'selected' : ''}>${escapeHtml(b.displayCode || b.busNumber)} — ${escapeHtml(b.origin)} to ${escapeHtml(b.destination)}</option>`
+                      )
+                      .join('')
+                  : '<option value="">No active buses</option>'
+              }
+            </select>
+          </div>
+          <div class="kv-list">
+            <div>
+              <div class="kv-item__label">Last Coordinates</div>
+              <div id="geo-coords-val" class="kv-item__value mono tabular">
+                ${geoState.lat != null ? `${geoState.lat.toFixed(5)}, ${geoState.lng.toFixed(5)}` : 'Awaiting GPS fix'}
+              </div>
+            </div>
+            <div>
+              <div class="kv-item__label">Accuracy / Timestamp</div>
+              <div id="geo-meta-val" class="kv-item__value text-xs tabular">
+                ${
+                  geoState.timestamp
+                    ? `±${Math.round(geoState.accuracy || 0)} m · ${formatDateTime(geoState.timestamp)}`
+                    : 'Permission requested on start'
+                }
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="geo-error-box" class="alert alert--danger" role="alert" ${geoState.error ? '' : 'hidden'}>
+          ${icons.alert(16)}
+          <span id="geo-error-text">${escapeHtml(geoState.error || '')}</span>
+        </div>
+
+        <div class="row-wrap">
+          <button type="button" id="geo-toggle-btn" class="btn ${geoState.active ? 'btn--danger-outline' : 'btn--primary'}" ${s.buses.length ? '' : 'disabled'}>
+            ${icons.locate(16)}
+            <span>${geoState.active ? 'Stop Sharing Live GPS' : 'Start Sharing Live GPS'}</span>
+          </button>
+          <button type="button" id="geo-once-btn" class="btn btn--secondary" ${s.buses.length ? '' : 'disabled'}>
+            ${icons.refresh(16)}
+            <span>Send Single GPS Ping</span>
+          </button>
         </div>
       </section>
 
@@ -270,6 +440,118 @@ function renderStaffDashboard(root, session, navigate) {
   );
 
   wireLogout(root, navigate);
+
+  const busSelect = root.querySelector('#geo-bus-select');
+  const toggleBtn = root.querySelector('#geo-toggle-btn');
+  const onceBtn = root.querySelector('#geo-once-btn');
+
+  const syncGeoDom = () => {
+    const badge = root.querySelector('#geo-badge');
+    const coordsEl = root.querySelector('#geo-coords-val');
+    const metaEl = root.querySelector('#geo-meta-val');
+    const errBox = root.querySelector('#geo-error-box');
+    const errText = root.querySelector('#geo-error-text');
+
+    if (badge) {
+      badge.textContent = geoState.active ? 'Live Transmitting' : 'Inactive';
+      badge.className = `badge ${geoState.active ? 'badge--success' : 'badge--neutral'}`;
+    }
+    if (coordsEl && geoState.lat != null) {
+      coordsEl.textContent = `${geoState.lat.toFixed(5)}, ${geoState.lng.toFixed(5)}`;
+    }
+    if (metaEl && geoState.timestamp) {
+      metaEl.textContent = `±${Math.round(geoState.accuracy || 0)} m · ${formatDateTime(geoState.timestamp)}`;
+    }
+    if (errBox && errText) {
+      errText.textContent = geoState.error || '';
+      errBox.hidden = !geoState.error;
+    }
+    if (toggleBtn) {
+      toggleBtn.className = `btn ${geoState.active ? 'btn--danger-outline' : 'btn--primary'}`;
+      toggleBtn.innerHTML = `${icons.locate(16)}<span>${geoState.active ? 'Stop Sharing Live GPS' : 'Start Sharing Live GPS'}</span>`;
+    }
+  };
+
+  const transmitFix = async (position) => {
+    const selectedBus = busSelect?.value || targetBusNum;
+    const lat = position.coords.latitude;
+    const lng = position.coords.longitude;
+    const accuracy = position.coords.accuracy;
+    const ts = new Date(position.timestamp || Date.now()).toISOString();
+
+    geoState = {
+      ...geoState,
+      busNumber: selectedBus,
+      lat,
+      lng,
+      accuracy,
+      timestamp: ts,
+      error: '',
+    };
+    syncGeoDom();
+
+    try {
+      await pushStaffLiveLocation(selectedBus, { lat, lng, accuracy });
+    } catch (err) {
+      geoState.error = err.message || 'Failed to push GPS update to server.';
+      syncGeoDom();
+    }
+  };
+
+  toggleBtn?.addEventListener('click', () => {
+    if (geoState.active) {
+      stopStaffGeolocation();
+      syncGeoDom();
+      showToast({ title: 'GPS sharing paused', type: 'info' });
+      return;
+    }
+    if (!navigator.geolocation) {
+      geoState.error = 'Browser Geolocation API is not supported on this device.';
+      syncGeoDom();
+      return;
+    }
+    const selectedBus = busSelect?.value || targetBusNum;
+    if (!selectedBus) return;
+    geoState = { ...geoState, active: true, busNumber: selectedBus, error: '' };
+    syncGeoDom();
+
+    geoWatchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        const now = Date.now();
+        if (now - lastGeoPushMs < 4000) return;
+        lastGeoPushMs = now;
+        transmitFix(pos);
+      },
+      (geoErr) => {
+        geoState.error = geoErr.message || 'Unable to acquire GPS coordinates.';
+        stopStaffGeolocation();
+        syncGeoDom();
+      },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
+    );
+  });
+
+  onceBtn?.addEventListener('click', () => {
+    if (!navigator.geolocation) {
+      geoState.error = 'Browser Geolocation API is not supported on this device.';
+      syncGeoDom();
+      return;
+    }
+    setButtonLoading(onceBtn, true, 'Acquiring GPS...');
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        await transmitFix(pos);
+        setButtonLoading(onceBtn, false);
+        showToast({ title: 'GPS ping sent', message: `Updated live location for ${busSelect?.value || targetBusNum}.`, type: 'success' });
+      },
+      (geoErr) => {
+        geoState.error = geoErr.message || 'Unable to acquire GPS coordinates.';
+        setButtonLoading(onceBtn, false);
+        syncGeoDom();
+      },
+      { enableHighAccuracy: true, timeout: 15000 }
+    );
+  });
 }
 
 /* ---------- 7.3 Extra-Time Inbox + Verification ---------- */
@@ -288,7 +570,7 @@ function renderExtraTimeInbox(root, session, navigate) {
         <div class="s-page-head">
           <div>
             <h1 class="s-page-title">Extra-Time Requests Inbox</h1>
-            <p class="s-page-sub">Review passenger assistance requests. Verification badges reflect demo records until Flask backend integration.</p>
+            <p class="s-page-sub">Review passenger assistance requests. Verification badges sync with live ticket-machine and booking records.</p>
           </div>
           <div class="segmented" role="tablist" aria-label="Filter requests by status">
             ${['all', 'pending', 'acknowledged', 'approved', 'declined']
@@ -733,8 +1015,10 @@ function renderStaffProfile(root, session, navigate) {
   );
 
   wireLogout(root, navigate);
-  root.querySelector('#profile-logout-btn').addEventListener('click', () => {
-    clearSession();
+  root.querySelector('#profile-logout-btn').addEventListener('click', async () => {
+    stopStaffGeolocation();
+    hydratedStaffId = null;
+    await logoutStaffSession();
     navigate('#/staff/login');
   });
 
@@ -857,7 +1141,7 @@ function renderVerificationSection(root, session, navigate) {
 
                 <form id="issue-ticket-form" class="card stack-md" novalidate>
                   <div class="card__header" style="margin-bottom:0;">
-                    <h2 class="card__title">Issue Ticket (Ticket Machine Demo)</h2>
+                    <h2 class="card__title">Issue Ticket (Conductor Machine)</h2>
                   </div>
                   <p class="text-xs text-muted">
                     Records a ticket issued by the conductor's ticket machine. It appears immediately on the staff page and automatically verifies matching passenger requests.
@@ -923,7 +1207,7 @@ function renderVerificationSection(root, session, navigate) {
 
                 <form id="add-booking-form" class="card stack-md" novalidate>
                   <div class="card__header" style="margin-bottom:0;">
-                    <h2 class="card__title">Add Booking Record (Demo)</h2>
+                    <h2 class="card__title">Add Booking Record</h2>
                   </div>
                   <p class="text-xs text-muted">
                     Add a confirmed booking reference to verify private bus passengers automatically when they submit requests.

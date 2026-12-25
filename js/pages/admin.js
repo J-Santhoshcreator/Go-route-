@@ -19,10 +19,15 @@ import {
   adminToggleBusActive,
   adminToggleQr,
   adminUpdateContactMessageStatus,
+  getAdminBootstrapStatus,
+  hydrateAdminState,
   loginAdmin,
+  loginAdminWithFirebase,
+  logoutAdminSession,
+  setupAdminPassword,
 } from '../api.js';
 import { icons } from '../icons.js';
-import { clearAdminSession, getAdminSession, getState } from '../store.js';
+import { getAdminSession, getState } from '../store.js';
 import {
   generateBusQrSvg,
   openModal,
@@ -103,7 +108,7 @@ function renderAdminShell(activeKey, contentHtml) {
             <h1 class="a-topbar__title">${escapeHtml(PAGE_TITLES[activeKey] || 'Admin Portal')}</h1>
           </div>
           <div class="a-topbar__right">
-            <span class="demo-chip s-hide-mobile">Demo mode</span>
+            <span class="demo-chip s-hide-mobile">Live Backend</span>
             <div class="a-profile">
               <span class="a-profile__avatar" aria-hidden="true">AD</span>
               <span class="a-profile__name font-medium">${escapeHtml(admin?.adminId || 'Fleet Admin')}</span>
@@ -119,43 +124,53 @@ function renderAdminShell(activeKey, contentHtml) {
   `;
 }
 
+let hydratedAdminId = null;
+
 function wireShellControls(root, navigate) {
   const shell = root.querySelector('#admin-shell');
   root.querySelector('#admin-menu-btn')?.addEventListener('click', () => shell.classList.add('is-sidebar-open'));
   root.querySelector('#admin-sidebar-close')?.addEventListener('click', () => shell.classList.remove('is-sidebar-open'));
   root.querySelector('#admin-sidebar-backdrop')?.addEventListener('click', () => shell.classList.remove('is-sidebar-open'));
-  root.querySelector('#admin-logout-btn')?.addEventListener('click', () => {
-    clearAdminSession();
+  root.querySelector('#admin-logout-btn')?.addEventListener('click', async () => {
+    hydratedAdminId = null;
+    await logoutAdminSession();
     showToast({ title: 'Logged out', message: 'You have signed out of the Admin Portal.', type: 'info' });
     navigate('#/admin/login');
   });
 }
 
-/* ---------- Admin Login Gate (NO hardcoded credentials displayed) ---------- */
+/* ---------- Admin Login Gate (Password Setup / Sign In + Firebase Google Sign-In) ---------- */
 export function renderAdminLoginPage(root, navigate) {
+  let setupMode = false;
+
   root.innerHTML = `
     <div class="s-login-page">
       <div class="s-login-card">
         <div class="s-login-card__head">
           ${renderBrand({ href: '#/' })}
-          <h1 class="s-login-card__title">Admin Sign In</h1>
-          <p class="s-login-card__desc">Sign in with your administrator credentials to manage buses, staff, routes, QR codes, and messages.</p>
+          <h1 class="s-login-card__title" id="admin-auth-title">Admin Sign In</h1>
+          <p class="s-login-card__desc" id="admin-auth-desc">Sign in with your administrator credentials to manage buses, staff, routes, QR codes, and messages.</p>
         </div>
 
         <form id="admin-login-form" class="stack-md" novalidate>
           <div class="form-field">
             <label for="adm-id" class="form-label">Admin ID</label>
-            <input id="adm-id" name="adminId" type="text" class="input mono" autocomplete="username" required />
+            <input id="adm-id" name="adminId" type="text" class="input mono" autocomplete="username" placeholder="ADMIN-01" required />
           </div>
 
           <div class="form-field">
-            <label for="adm-pw" class="form-label">Password</label>
+            <label for="adm-pw" class="form-label" id="admin-pw-label">Password</label>
             <div class="input-with-action">
               <input id="adm-pw" name="password" type="password" class="input" autocomplete="current-password" required />
               <button type="button" id="admin-toggle-pw-btn" class="input-with-action__btn" aria-label="Show password">
                 ${icons.eye(17)}
               </button>
             </div>
+          </div>
+
+          <div id="admin-setup-banner" class="alert alert--info" hidden>
+            ${icons.info(17)}
+            <span>First-time setup required: set an administrator password (minimum 8 characters) to initialize this fleet server.</span>
           </div>
 
           <div id="admin-login-err" class="alert alert--danger" role="alert" hidden>
@@ -166,28 +181,64 @@ export function renderAdminLoginPage(root, navigate) {
           <button type="submit" id="admin-signin-btn" class="btn btn--navy btn--lg btn--block">Sign In</button>
         </form>
 
+        <div class="stack-sm mt-4">
+          <button type="button" id="admin-google-btn" class="btn btn--secondary btn--block">
+            ${icons.shield(16)}
+            <span>Sign in with Google (Firebase)</span>
+          </button>
+        </div>
+
         <hr class="divider" />
         <div class="row-between text-xs text-muted">
           <a href="#/">Back to Passenger Portal</a>
-          <a href="#/contact">Contact Support</a>
+          <a href="index.html#/contact">Contact Support</a>
         </div>
       </div>
     </div>
   `;
 
+  const titleEl = root.querySelector('#admin-auth-title');
+  const descEl = root.querySelector('#admin-auth-desc');
+  const pwLabel = root.querySelector('#admin-pw-label');
   const pwInput = root.querySelector('#adm-pw');
+  const idInput = root.querySelector('#adm-id');
   const toggleBtn = root.querySelector('#admin-toggle-pw-btn');
+  const setupBanner = root.querySelector('#admin-setup-banner');
+  const form = root.querySelector('#admin-login-form');
+  const errBox = root.querySelector('#admin-login-err');
+  const errText = root.querySelector('#admin-login-err-text');
+  const submitBtn = root.querySelector('#admin-signin-btn');
+  const googleBtn = root.querySelector('#admin-google-btn');
+
+  const applySetupMode = (isSetup) => {
+    setupMode = Boolean(isSetup);
+    setupBanner.hidden = !setupMode;
+    titleEl.textContent = setupMode ? 'Initialize Admin Account' : 'Admin Sign In';
+    descEl.textContent = setupMode
+      ? 'Create the initial fleet administrator password before signing in.'
+      : 'Sign in with your administrator credentials to manage buses, staff, routes, QR codes, and messages.';
+    pwLabel.textContent = setupMode ? 'New Administrator Password (min 8 chars)' : 'Password';
+    pwInput.autocomplete = setupMode ? 'new-password' : 'current-password';
+    submitBtn.textContent = setupMode ? 'Initialize Admin & Sign In' : 'Sign In';
+    if (setupMode && !idInput.value.trim()) {
+      idInput.value = 'ADMIN-01';
+    }
+  };
+
+  getAdminBootstrapStatus()
+    .then((status) => {
+      if (status?.requiresSetup) {
+        applySetupMode(true);
+      }
+    })
+    .catch(() => {});
+
   toggleBtn.addEventListener('click', () => {
     const showing = pwInput.type === 'text';
     pwInput.type = showing ? 'password' : 'text';
     toggleBtn.innerHTML = showing ? icons.eye(17) : icons.eyeOff(17);
     toggleBtn.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
   });
-
-  const form = root.querySelector('#admin-login-form');
-  const errBox = root.querySelector('#admin-login-err');
-  const errText = root.querySelector('#admin-login-err-text');
-  const submitBtn = root.querySelector('#admin-signin-btn');
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -199,26 +250,47 @@ export function renderAdminLoginPage(root, navigate) {
       errBox.hidden = false;
       return;
     }
-    setButtonLoading(submitBtn, true, 'Signing in...');
+    setButtonLoading(submitBtn, true, setupMode ? 'Initializing...' : 'Signing in...');
     try {
-      const session = await loginAdmin(adminId, password);
-      showToast({ title: 'Admin signed in', message: `Signed in as ${session.adminId}.`, type: 'success' });
+      const session = setupMode
+        ? await setupAdminPassword(adminId, password)
+        : await loginAdmin(adminId, password);
+      hydratedAdminId = session.adminId;
+      showToast({
+        title: setupMode ? 'Admin initialized' : 'Admin signed in',
+        message: `Signed in as ${session.adminId}.`,
+        type: 'success',
+      });
       navigate('#/admin');
     } catch (err) {
+      if (err?.payload?.requiresSetup) {
+        applySetupMode(true);
+      }
       errText.textContent = err.message || 'Authentication failed. Please try again.';
       errBox.hidden = false;
     } finally {
       setButtonLoading(submitBtn, false);
     }
   });
+
+  googleBtn.addEventListener('click', async () => {
+    errBox.hidden = true;
+    setButtonLoading(googleBtn, true, 'Connecting Google...');
+    try {
+      const session = await loginAdminWithFirebase();
+      hydratedAdminId = session.adminId;
+      showToast({ title: 'Admin signed in via Google', message: `Signed in as ${session.adminId}.`, type: 'success' });
+      navigate('#/admin');
+    } catch (err) {
+      errText.textContent = err.message || 'Google authentication failed.';
+      errBox.hidden = false;
+    } finally {
+      setButtonLoading(googleBtn, false);
+    }
+  });
 }
 
-export function renderAdminSection(root, section, navigate) {
-  if (!getAdminSession()) {
-    renderAdminLoginPage(root, navigate);
-    return;
-  }
-
+function renderAdminView(root, section, navigate) {
   switch (section) {
     case 'buses':
       renderBusesPage(root, navigate);
@@ -243,6 +315,34 @@ export function renderAdminSection(root, section, navigate) {
       break;
     default:
       renderAdminDashboard(root, navigate);
+  }
+}
+
+export function renderAdminSection(root, section, navigate) {
+  const admin = getAdminSession();
+  if (!admin) {
+    hydratedAdminId = null;
+    renderAdminLoginPage(root, navigate);
+    return;
+  }
+
+  renderAdminView(root, section, navigate);
+
+  if (hydratedAdminId !== admin.adminId) {
+    hydratedAdminId = admin.adminId;
+    hydrateAdminState()
+      .then(() => {
+        if (getAdminSession()?.adminId === admin.adminId) {
+          renderAdminView(root, section, navigate);
+        }
+      })
+      .catch((err) => {
+        hydratedAdminId = null;
+        if (err?.status === 401 || err?.status === 403) {
+          logoutAdminSession();
+          renderAdminLoginPage(root, navigate);
+        }
+      });
   }
 }
 
@@ -440,10 +540,14 @@ function renderBusesPage(root, navigate) {
       });
     });
     root.querySelectorAll('[data-toggle-bus]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        adminToggleBusActive(btn.dataset.toggleBus);
-        showToast({ title: 'Bus status updated', type: 'info' });
-        draw();
+      btn.addEventListener('click', async () => {
+        try {
+          await adminToggleBusActive(btn.dataset.toggleBus);
+          showToast({ title: 'Bus status updated', type: 'info' });
+          draw();
+        } catch (err) {
+          showToast({ title: 'Update failed', message: err.message, type: 'danger' });
+        }
       });
     });
     root.querySelectorAll('[data-del-bus]').forEach((btn) => {
@@ -455,10 +559,14 @@ function renderBusesPage(root, navigate) {
           message: `Remove bus ${bus.displayCode || bus.busNumber} from the fleet? This cannot be undone.`,
           confirmLabel: 'Delete Bus',
           variant: 'btn--danger',
-          onConfirm: () => {
-            adminDeleteBus(bus.id);
-            showToast({ title: 'Bus deleted', message: bus.busNumber, type: 'warning' });
-            draw();
+          onConfirm: async () => {
+            try {
+              await adminDeleteBus(bus.id);
+              showToast({ title: 'Bus deleted', message: bus.busNumber, type: 'warning' });
+              draw();
+            } catch (err) {
+              showToast({ title: 'Delete failed', message: err.message, type: 'danger' });
+            }
           },
         });
       });
@@ -542,7 +650,7 @@ function openBusFormModal(bus, refreshFn) {
       {
         label: isEdit ? 'Save Changes' : 'Add Bus',
         variant: 'btn--primary',
-        onClick: (backdrop) => {
+        onClick: async (backdrop) => {
           const form = backdrop.querySelector('#bus-modal-form');
           const err = backdrop.querySelector('#bf-err');
           err.hidden = true;
@@ -550,7 +658,7 @@ function openBusFormModal(bus, refreshFn) {
             if (!form.busNumber.value.trim() || !form.origin.value.trim() || !form.destination.value.trim()) {
               throw new Error('Bus number, starting point, and destination are required.');
             }
-            adminSaveBus(
+            await adminSaveBus(
               {
                 busNumber: form.busNumber.value,
                 type: form.type.value,
@@ -713,12 +821,16 @@ function renderDriversPage(root, navigate) {
       });
     });
     root.querySelectorAll('[data-toggle-drv]').forEach((btn) => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', async () => {
         const d = getState().drivers.find((x) => x.id === btn.dataset.toggleDrv);
         if (!d) return;
-        adminSaveDriver({ ...d, status: d.status === 'Active' ? 'Inactive' : 'Active' }, d.id);
-        showToast({ title: 'Driver status updated', type: 'info' });
-        draw();
+        try {
+          await adminSaveDriver({ ...d, status: d.status === 'Active' ? 'Inactive' : 'Active' }, d.id);
+          showToast({ title: 'Driver status updated', type: 'info' });
+          draw();
+        } catch (err) {
+          showToast({ title: 'Update failed', message: err.message, type: 'danger' });
+        }
       });
     });
     root.querySelectorAll('[data-del-drv]').forEach((btn) => {
@@ -730,10 +842,14 @@ function renderDriversPage(root, navigate) {
           message: `Permanently delete driver ${d.fullName} (${d.id})? Any assigned bus will be marked unassigned.`,
           confirmLabel: 'Delete Driver',
           variant: 'btn--danger',
-          onConfirm: () => {
-            adminDeleteDriver(d.id);
-            showToast({ title: 'Driver deleted', message: d.id, type: 'warning' });
-            draw();
+          onConfirm: async () => {
+            try {
+              await adminDeleteDriver(d.id);
+              showToast({ title: 'Driver deleted', message: d.id, type: 'warning' });
+              draw();
+            } catch (err) {
+              showToast({ title: 'Delete failed', message: err.message, type: 'danger' });
+            }
           },
         });
       });
@@ -794,7 +910,7 @@ function openDriverModal(driver, refreshFn) {
       {
         label: isEdit ? 'Save Changes' : 'Add Driver',
         variant: 'btn--primary',
-        onClick: (backdrop) => {
+        onClick: async (backdrop) => {
           const form = backdrop.querySelector('#drv-form');
           const err = backdrop.querySelector('#df-err');
           err.hidden = true;
@@ -802,7 +918,7 @@ function openDriverModal(driver, refreshFn) {
             if (!form.id.value.trim() || !form.fullName.value.trim() || !form.phone.value.trim()) {
               throw new Error('Driver ID, full name, and contact number are required.');
             }
-            adminSaveDriver(
+            await adminSaveDriver(
               {
                 id: form.id.value,
                 fullName: form.fullName.value,
@@ -936,12 +1052,16 @@ function renderConductorsPage(root, navigate) {
       });
     });
     root.querySelectorAll('[data-toggle-cnd]').forEach((btn) => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', async () => {
         const c = getState().conductors.find((x) => x.id === btn.dataset.toggleCnd);
         if (!c) return;
-        adminSaveConductor({ ...c, status: c.status === 'Active' ? 'Inactive' : 'Active' }, c.id);
-        showToast({ title: 'Conductor status updated', type: 'info' });
-        draw();
+        try {
+          await adminSaveConductor({ ...c, status: c.status === 'Active' ? 'Inactive' : 'Active' }, c.id);
+          showToast({ title: 'Conductor status updated', type: 'info' });
+          draw();
+        } catch (err) {
+          showToast({ title: 'Update failed', message: err.message, type: 'danger' });
+        }
       });
     });
     root.querySelectorAll('[data-del-cnd]').forEach((btn) => {
@@ -953,10 +1073,14 @@ function renderConductorsPage(root, navigate) {
           message: `Permanently delete conductor ${c.fullName} (${c.id})?`,
           confirmLabel: 'Delete Conductor',
           variant: 'btn--danger',
-          onConfirm: () => {
-            adminDeleteConductor(c.id);
-            showToast({ title: 'Conductor deleted', message: c.id, type: 'warning' });
-            draw();
+          onConfirm: async () => {
+            try {
+              await adminDeleteConductor(c.id);
+              showToast({ title: 'Conductor deleted', message: c.id, type: 'warning' });
+              draw();
+            } catch (err) {
+              showToast({ title: 'Delete failed', message: err.message, type: 'danger' });
+            }
           },
         });
       });
@@ -1011,7 +1135,7 @@ function openConductorModal(cond, refreshFn) {
       {
         label: isEdit ? 'Save Changes' : 'Add Conductor',
         variant: 'btn--primary',
-        onClick: (backdrop) => {
+        onClick: async (backdrop) => {
           const form = backdrop.querySelector('#cnd-form');
           const err = backdrop.querySelector('#cf-err');
           err.hidden = true;
@@ -1019,7 +1143,7 @@ function openConductorModal(cond, refreshFn) {
             if (!form.id.value.trim() || !form.fullName.value.trim() || !form.phone.value.trim()) {
               throw new Error('Conductor ID, full name, and contact number are required.');
             }
-            adminSaveConductor(
+            await adminSaveConductor(
               {
                 id: form.id.value,
                 fullName: form.fullName.value,
@@ -1112,10 +1236,14 @@ function renderRoutesPage(root, navigate) {
           message: `Delete route "${r.name}"?`,
           confirmLabel: 'Delete Route',
           variant: 'btn--danger',
-          onConfirm: () => {
-            adminDeleteRoute(r.id);
-            showToast({ title: 'Route deleted', type: 'warning' });
-            draw();
+          onConfirm: async () => {
+            try {
+              await adminDeleteRoute(r.id);
+              showToast({ title: 'Route deleted', type: 'warning' });
+              draw();
+            } catch (err) {
+              showToast({ title: 'Delete failed', message: err.message, type: 'danger' });
+            }
           },
         });
       });
@@ -1154,7 +1282,7 @@ function openRouteFormModal(route, refreshFn) {
       {
         label: isEdit ? 'Save Route' : 'Create Route',
         variant: 'btn--primary',
-        onClick: (backdrop) => {
+        onClick: async (backdrop) => {
           const form = backdrop.querySelector('#route-form');
           if (!form.name.value.trim() || !form.origin.value.trim() || !form.destination.value.trim()) {
             showToast({ title: 'Missing fields', message: 'Complete route name, origin, and destination.', type: 'warning' });
@@ -1164,18 +1292,23 @@ function openRouteFormModal(route, refreshFn) {
             { id: `st-${Date.now()}-1`, name: form.origin.value.trim(), state: 'current', distanceKm: 0, eta: '08:00' },
             { id: `st-${Date.now()}-2`, name: form.destination.value.trim(), state: 'upcoming', distanceKm: Number(form.distanceKm.value) || 0, eta: '09:00' },
           ];
-          adminSaveRoute(
-            {
-              name: form.name.value,
-              origin: form.origin.value,
-              destination: form.destination.value,
-              distanceKm: Number(form.distanceKm.value) || 0,
-              stops,
-            },
-            route?.id || null
-          );
-          showToast({ title: isEdit ? 'Route updated' : 'Route created', type: 'success' });
-          refreshFn();
+          try {
+            await adminSaveRoute(
+              {
+                name: form.name.value,
+                origin: form.origin.value,
+                destination: form.destination.value,
+                distanceKm: Number(form.distanceKm.value) || 0,
+                stops,
+              },
+              route?.id || null
+            );
+            showToast({ title: isEdit ? 'Route updated' : 'Route created', type: 'success' });
+            refreshFn();
+          } catch (err) {
+            showToast({ title: 'Save failed', message: err.message, type: 'danger' });
+            return false;
+          }
         },
       },
     ],
@@ -1194,10 +1327,15 @@ function openStopsModal(route, refreshFn) {
       {
         label: 'Save Stop Order',
         variant: 'btn--primary',
-        onClick: () => {
-          adminSaveRoute({ ...route, stops: workingStops }, route.id);
-          showToast({ title: 'Stops saved', message: `${workingStops.length} stops updated.`, type: 'success' });
-          refreshFn();
+        onClick: async () => {
+          try {
+            await adminSaveRoute({ ...route, stops: workingStops }, route.id);
+            showToast({ title: 'Stops saved', message: `${workingStops.length} stops updated.`, type: 'success' });
+            refreshFn();
+          } catch (err) {
+            showToast({ title: 'Save failed', message: err.message, type: 'danger' });
+            return false;
+          }
         },
       },
     ],
@@ -1336,10 +1474,14 @@ function renderQrCodesPage(root, navigate) {
     });
 
     root.querySelectorAll('[data-toggle-qr]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        adminToggleQr(btn.dataset.toggleQr);
-        showToast({ title: 'QR status updated', type: 'info' });
-        draw();
+      btn.addEventListener('click', async () => {
+        try {
+          await adminToggleQr(btn.dataset.toggleQr);
+          showToast({ title: 'QR status updated', type: 'info' });
+          draw();
+        } catch (err) {
+          showToast({ title: 'Update failed', message: err.message, type: 'danger' });
+        }
       });
     });
   };
@@ -1363,9 +1505,15 @@ function openQrPreviewModal(bus, refreshFn) {
       {
         label: bus.qrActive ? 'Deactivate' : 'Activate',
         variant: 'btn--secondary',
-        onClick: () => {
-          adminToggleQr(bus.id);
-          refreshFn?.();
+        onClick: async () => {
+          try {
+            await adminToggleQr(bus.id);
+            showToast({ title: 'QR status updated', type: 'info' });
+            refreshFn?.();
+          } catch (err) {
+            showToast({ title: 'Update failed', message: err.message, type: 'danger' });
+            return false;
+          }
         },
       },
       {
@@ -1458,10 +1606,14 @@ function renderAssignmentsPage(root, navigate) {
           message: `Delete staff assignment ${btn.dataset.delAsn}?`,
           confirmLabel: 'Remove',
           variant: 'btn--danger',
-          onConfirm: () => {
-            adminDeleteAssignment(btn.dataset.delAsn);
-            showToast({ title: 'Assignment removed', type: 'warning' });
-            draw();
+          onConfirm: async () => {
+            try {
+              await adminDeleteAssignment(btn.dataset.delAsn);
+              showToast({ title: 'Assignment removed', type: 'warning' });
+              draw();
+            } catch (err) {
+              showToast({ title: 'Delete failed', message: err.message, type: 'danger' });
+            }
           },
         });
       });
@@ -1516,12 +1668,12 @@ function openAssignmentModal(assignment, refreshFn) {
       {
         label: isEdit ? 'Update Assignment' : 'Assign Crew',
         variant: 'btn--primary',
-        onClick: (backdrop) => {
+        onClick: async (backdrop) => {
           const form = backdrop.querySelector('#asn-form');
           const err = backdrop.querySelector('#af-err');
           err.hidden = true;
           try {
-            adminSaveAssignment(
+            await adminSaveAssignment(
               {
                 busNumber: form.busNumber.value,
                 driverId: form.driverId.value,
@@ -1663,11 +1815,13 @@ function renderContactMessagesPage(root, navigate) {
     });
 
     root.querySelectorAll('[data-view-msg]').forEach((btn) => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', async () => {
         const msg = (getState().contactMessages || []).find((m) => m.id === btn.dataset.viewMsg);
         if (!msg) return;
         if ((msg.status || 'Unread') === 'Unread') {
-          adminUpdateContactMessageStatus(msg.id, 'Read');
+          try {
+            await adminUpdateContactMessageStatus(msg.id, 'Read');
+          } catch {}
         }
         openModal({
           title: `Contact Message · ${msg.id}`,
@@ -1690,10 +1844,15 @@ function renderContactMessagesPage(root, navigate) {
             {
               label: 'Mark Resolved',
               variant: 'btn--success',
-              onClick: () => {
-                adminUpdateContactMessageStatus(msg.id, 'Resolved');
-                showToast({ title: 'Message resolved', message: msg.id, type: 'success' });
-                draw();
+              onClick: async () => {
+                try {
+                  await adminUpdateContactMessageStatus(msg.id, 'Resolved');
+                  showToast({ title: 'Message resolved', message: msg.id, type: 'success' });
+                  draw();
+                } catch (err) {
+                  showToast({ title: 'Update failed', message: err.message, type: 'danger' });
+                  return false;
+                }
               },
             },
           ],
@@ -1702,18 +1861,26 @@ function renderContactMessagesPage(root, navigate) {
     });
 
     root.querySelectorAll('[data-resolve-msg]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        adminUpdateContactMessageStatus(btn.dataset.resolveMsg, 'Resolved');
-        showToast({ title: 'Message marked resolved', type: 'success' });
-        draw();
+      btn.addEventListener('click', async () => {
+        try {
+          await adminUpdateContactMessageStatus(btn.dataset.resolveMsg, 'Resolved');
+          showToast({ title: 'Message marked resolved', type: 'success' });
+          draw();
+        } catch (err) {
+          showToast({ title: 'Update failed', message: err.message, type: 'danger' });
+        }
       });
     });
 
     root.querySelectorAll('[data-reopen-msg]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        adminUpdateContactMessageStatus(btn.dataset.reopenMsg, 'Unread');
-        showToast({ title: 'Message marked unread', type: 'info' });
-        draw();
+      btn.addEventListener('click', async () => {
+        try {
+          await adminUpdateContactMessageStatus(btn.dataset.reopenMsg, 'Unread');
+          showToast({ title: 'Message marked unread', type: 'info' });
+          draw();
+        } catch (err) {
+          showToast({ title: 'Update failed', message: err.message, type: 'danger' });
+        }
       });
     });
 
@@ -1725,10 +1892,14 @@ function renderContactMessagesPage(root, navigate) {
           message: `Permanently delete contact message ${id}?`,
           confirmLabel: 'Delete',
           variant: 'btn--danger',
-          onConfirm: () => {
-            adminDeleteContactMessage(id);
-            showToast({ title: 'Message deleted', message: id, type: 'warning' });
-            draw();
+          onConfirm: async () => {
+            try {
+              await adminDeleteContactMessage(id);
+              showToast({ title: 'Message deleted', message: id, type: 'warning' });
+              draw();
+            } catch (err) {
+              showToast({ title: 'Delete failed', message: err.message, type: 'danger' });
+            }
           },
         });
       });

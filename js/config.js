@@ -1,11 +1,11 @@
 /**
  * GoRoute Application Configuration
- * Change MODE to 'api' and set API_BASE_URL when connecting to the Python Flask backend.
+ * Connected to the Express + Socket.IO backend (/api) and Firebase (Auth + Firestore).
  */
 export const APP_CONFIG = {
   APP_NAME: 'GoRoute',
   APP_TAGLINE: 'Smart Bus Tracking & Passenger Assistance',
-  MODE: 'demo', // 'demo' | 'api'
+  MODE: 'api', // 'api' | 'demo'
   API_BASE_URL: '/api',
   STORAGE_KEY: 'goroute_demo_state_v1',
   SESSION_KEY: 'goroute_demo_session_v1',

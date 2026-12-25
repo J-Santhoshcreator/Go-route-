@@ -2,6 +2,7 @@
  * GoRoute Application Router & Bootstrap
  * Pure Vanilla ES6+ JavaScript — Zero frameworks.
  */
+import { hydratePublicState } from './api.js';
 import {
   renderBusHomePage,
   renderContactPage,
@@ -15,8 +16,17 @@ import {
 import { renderStaffLoginPage, renderStaffSection } from './pages/staff.js';
 import { renderAdminLoginPage, renderAdminSection } from './pages/admin.js';
 import {
+  initRealtimeSocket,
+  joinAdminRoom,
+  joinBusRoom,
+  joinStaffRoom,
+  onRealtimeEvent,
+} from './realtime.js';
+import {
+  getAdminSession,
   getOrCreateDeviceId,
   getSeenDecisions,
+  getSession,
   getState,
   getTrackedRequestIds,
   markDecisionSeen,
@@ -47,8 +57,11 @@ function updateOfflineBanner() {
 }
 
 function checkPassengerNotifications(nextState) {
-  const hash = window.location.hash || '#/';
-  if (hash.startsWith('#/staff') || hash.startsWith('#/admin')) return;
+  const portal = document.body?.dataset?.portal;
+  const hash = window.location.hash || getDefaultPortalHash();
+  if (portal === 'staff' || portal === 'admin' || hash.startsWith('#/staff') || hash.startsWith('#/admin')) {
+    return;
+  }
 
   const deviceId = getOrCreateDeviceId();
   const tracked = getTrackedRequestIds();
@@ -92,16 +105,29 @@ function getDefaultPortalHash() {
   return '#/';
 }
 
-function renderRoute() {
-  closeModal();
+function isUserTypingOrModalOpen() {
+  const modalRoot = document.getElementById('modal-root');
+  if (modalRoot && modalRoot.children.length > 0) return true;
+  const active = document.activeElement;
+  if (!active) return false;
+  return ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName);
+}
+
+function renderRoute({ preserveScroll = false } = {}) {
+  if (!preserveScroll) {
+    closeModal();
+  }
   const rawHash = window.location.hash || getDefaultPortalHash();
   const path = rawHash.replace(/^#/, '').split('?')[0];
   const segments = path.split('/').filter(Boolean);
 
-  window.scrollTo({ top: 0, behavior: 'auto' });
+  if (!preserveScroll) {
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }
 
   // Staff Portal
   if (segments[0] === 'staff') {
+    joinStaffRoom();
     if (segments[1] === 'login') {
       renderStaffLoginPage(appRoot, navigate);
       return;
@@ -112,6 +138,7 @@ function renderRoute() {
 
   // Admin Portal
   if (segments[0] === 'admin') {
+    joinAdminRoom();
     if (segments[1] === 'login') {
       renderAdminLoginPage(appRoot, navigate);
       return;
@@ -133,6 +160,7 @@ function renderRoute() {
   // Passenger Bus Pages
   if (segments[0] === 'bus' && segments[1]) {
     const busNumber = decodeURIComponent(segments[1]);
+    joinBusRoom(busNumber);
     const sub = segments[2] || '';
     if (sub === 'route' || sub === 'map') {
       renderRoutePage(appRoot, busNumber);
@@ -153,7 +181,7 @@ function renderRoute() {
   renderLookupPage(appRoot, navigate);
 }
 
-window.addEventListener('hashchange', renderRoute);
+window.addEventListener('hashchange', () => renderRoute());
 window.addEventListener('online', updateOfflineBanner);
 window.addEventListener('offline', updateOfflineBanner);
 
@@ -161,5 +189,69 @@ subscribe((nextState) => {
   checkPassengerNotifications(nextState);
 });
 
+initRealtimeSocket();
+
+onRealtimeEvent((evt) => {
+  const rawHash = window.location.hash || getDefaultPortalHash();
+  const path = rawHash.replace(/^#/, '').split('?')[0];
+  const segments = path.split('/').filter(Boolean);
+
+  if (segments[0] === 'staff' && getSession()) {
+    if (evt.type === 'created') {
+      showToast({
+        title: 'New Extra-Time Request',
+        message: `${evt.record?.passengerName || 'Passenger'} on ${evt.record?.busNumber || 'bus'}`,
+        type: 'info',
+      });
+    } else if (evt.type === 'emergency:created') {
+      showToast({
+        title: 'Urgent Emergency Alert',
+        message: `${evt.record?.category || 'Emergency'} reported on ${evt.record?.busNumber || 'bus'}`,
+        type: 'danger',
+        duration: 7000,
+      });
+    }
+    if (!isUserTypingOrModalOpen() && ['dashboard', 'extra-time', 'emergencies', 'verification'].includes(segments[1] || 'dashboard')) {
+      renderRoute({ preserveScroll: true });
+    }
+    return;
+  }
+
+  if (segments[0] === 'admin' && getAdminSession()) {
+    if (evt.type === 'contact') {
+      showToast({
+        title: 'New Contact Message',
+        message: `From ${evt.entry?.name || 'Passenger'}`,
+        type: 'info',
+      });
+    }
+    if (!isUserTypingOrModalOpen()) {
+      renderRoute({ preserveScroll: true });
+    }
+    return;
+  }
+
+  if (segments[0] === 'bus' && segments[2] === 'requests' && evt.type === 'updated') {
+    if (!isUserTypingOrModalOpen()) {
+      renderRoute({ preserveScroll: true });
+    }
+  }
+});
+
 updateOfflineBanner();
 renderRoute();
+
+hydratePublicState()
+  .then(() => {
+    const rawHash = window.location.hash || getDefaultPortalHash();
+    const path = rawHash.replace(/^#/, '').split('?')[0];
+    const segments = path.split('/').filter(Boolean);
+    if (!segments[0] || segments[0] === 'bus') {
+      if (!isUserTypingOrModalOpen()) {
+        renderRoute({ preserveScroll: true });
+      }
+    }
+  })
+  .catch(() => {
+    // Graceful fallback if offline
+  });

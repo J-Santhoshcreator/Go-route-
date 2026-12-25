@@ -29,6 +29,28 @@ function loadState() {
 
 let state = loadState();
 
+// Server-verified Bearer tokens held strictly in JS memory (never localStorage/sessionStorage)
+let staffAuthToken = null;
+let adminAuthToken = null;
+let currentStaffSession = null;
+let currentAdminSession = null;
+
+export function getStaffToken() {
+  return staffAuthToken;
+}
+
+export function setStaffToken(token) {
+  staffAuthToken = token || null;
+}
+
+export function getAdminToken() {
+  return adminAuthToken;
+}
+
+export function setAdminToken(token) {
+  adminAuthToken = token || null;
+}
+
 export function getState() {
   return state;
 }
@@ -39,7 +61,7 @@ export function setState(updater, { silent = false } = {}) {
   try {
     localStorage.setItem(APP_CONFIG.STORAGE_KEY, JSON.stringify(state));
   } catch {
-    // ignore storage quota errors in demo mode
+    // ignore storage quota errors
   }
   if (!silent) {
     listeners.forEach((fn) => fn(state));
@@ -48,15 +70,18 @@ export function setState(updater, { silent = false } = {}) {
 }
 
 export function addActivity(text) {
-  setState((draft) => {
-    draft.activities.unshift({
-      id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-      text,
-      time: new Date().toISOString(),
-    });
-    draft.activities = draft.activities.slice(0, 25);
-    return draft;
-  }, { silent: true });
+  setState(
+    (draft) => {
+      draft.activities.unshift({
+        id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        text,
+        time: new Date().toISOString(),
+      });
+      draft.activities = draft.activities.slice(0, 25);
+      return draft;
+    },
+    { silent: true }
+  );
 }
 
 export function subscribe(listener) {
@@ -64,76 +89,64 @@ export function subscribe(listener) {
   return () => listeners.delete(listener);
 }
 
-// Session handling (NEVER stores passwords)
+// In-memory Staff session (tokens never saved to browser storage)
 export function getSession() {
-  try {
-    const raw = localStorage.getItem(APP_CONFIG.SESSION_KEY);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
+  return currentStaffSession;
 }
 
-export function saveSession(session) {
-  try {
-    if (!session) {
-      localStorage.removeItem(APP_CONFIG.SESSION_KEY);
-    } else {
-      const sanitized = {
-        staffId: session.staffId,
-        name: session.name,
-        role: session.role,
-        email: session.email,
-        phone: session.phone,
-        assignedBusNumber: session.assignedBusNumber,
-        loginAt: session.loginAt,
-      };
-      localStorage.setItem(APP_CONFIG.SESSION_KEY, JSON.stringify(sanitized));
-    }
-  } catch {
-    // ignore
+export function saveSession(session, token = undefined) {
+  if (!session) {
+    currentStaffSession = null;
+    staffAuthToken = null;
+    return;
+  }
+  currentStaffSession = {
+    staffId: session.staffId,
+    name: session.name,
+    role: session.role,
+    email: session.email,
+    phone: session.phone,
+    assignedBusNumber: session.assignedBusNumber,
+    uid: session.uid || null,
+    loginAt: session.loginAt,
+  };
+  if (token !== undefined) {
+    staffAuthToken = token;
   }
 }
 
 export function clearSession() {
-  saveSession(null);
+  saveSession(null, null);
 }
 
-// Separate Admin session handling (NEVER stores passwords)
-const ADMIN_SESSION_KEY = 'goroute_admin_session_v1';
-
+// In-memory Admin session (tokens never saved to browser storage)
 export function getAdminSession() {
-  try {
-    const raw = localStorage.getItem(ADMIN_SESSION_KEY);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
+  return currentAdminSession;
 }
 
-export function saveAdminSession(session) {
-  try {
-    if (!session) {
-      localStorage.removeItem(ADMIN_SESSION_KEY);
-    } else {
-      const sanitized = {
-        adminId: session.adminId,
-        name: session.name,
-        role: session.role || 'Fleet Admin',
-        loginAt: session.loginAt,
-      };
-      localStorage.setItem(ADMIN_SESSION_KEY, JSON.stringify(sanitized));
-    }
-  } catch {
-    // ignore
+export function saveAdminSession(session, token = undefined) {
+  if (!session) {
+    currentAdminSession = null;
+    adminAuthToken = null;
+    return;
+  }
+  currentAdminSession = {
+    adminId: session.adminId,
+    name: session.name,
+    role: session.role || 'Admin',
+    email: session.email || null,
+    uid: session.uid || null,
+    loginAt: session.loginAt,
+  };
+  if (token !== undefined) {
+    adminAuthToken = token;
   }
 }
 
 export function clearAdminSession() {
-  saveAdminSession(null);
+  saveAdminSession(null, null);
 }
 
-// Keep multiple open tabs synced (e.g., Staff approves request in tab 2 -> Passenger notified in tab 1)
 window.addEventListener('storage', (event) => {
   if (event.key === APP_CONFIG.STORAGE_KEY && event.newValue) {
     try {
@@ -170,7 +183,6 @@ export function addTrackedRequestId(requestId) {
   }
 }
 
-// Track seen staff decision timestamps to prevent repeat toast notifications
 const SEEN_DECISIONS_KEY = 'goroute_seen_decisions_v1';
 
 export function getSeenDecisions() {
@@ -192,7 +204,6 @@ export function markDecisionSeen(requestId, statusKey) {
   }
 }
 
-// Persistent anonymous Device ID so different devices on the same bus number are treated as separate users
 const DEVICE_ID_KEY = 'goroute_device_id_v1';
 
 export function getOrCreateDeviceId() {
@@ -212,7 +223,6 @@ export function getOrCreateDeviceId() {
   }
 }
 
-// One-way salted SHA-256 verifier storage for changed staff passwords (NEVER stores plaintext passwords)
 const STAFF_AUTH_KEY = 'goroute_staff_auth_v1';
 
 export function getStaffAuthVerifier(staffId) {
@@ -239,4 +249,3 @@ export function saveStaffAuthVerifier(staffId, verifier) {
     // ignore
   }
 }
-

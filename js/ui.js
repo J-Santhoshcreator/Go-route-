@@ -340,7 +340,7 @@ export function generateBusQrSvg(busNumber, busType = 'Bus') {
 
 /* ---------- Interactive Route Map (Leaflet + OpenStreetMap with crisp SVG fallback) ---------- */
 export function mountRouteMap(container, { bus, route, selectedStopId = null, onSelectStop = null }) {
-  if (!container) return { highlightStop() {}, recenter() {}, destroy() {} };
+  if (!container) return { highlightStop() {}, updateBusLocation() {}, recenter() {}, zoomIn() {}, zoomOut() {}, destroy() {} };
 
   const stops = route?.stops || [];
   const hasCoords = stops.some((s) => typeof s.lat === 'number' && typeof s.lng === 'number');
@@ -434,6 +434,24 @@ export function mountRouteMap(container, { bus, route, selectedStopId = null, on
               map.panTo(marker.getLatLng(), { animate: true });
             }
           });
+        },
+        updateBusLocation(nextLoc, nextBus = bus) {
+          if (!nextLoc || typeof nextLoc.lat !== 'number' || typeof nextLoc.lng !== 'number') return;
+          const label = `<strong>${escapeHtml(nextBus?.displayCode || nextBus?.busNumber || bus.busNumber)}</strong><br/>Status: ${escapeHtml(nextLoc.status || 'live')}${nextLoc.currentLabel ? `<br/>${escapeHtml(nextLoc.currentLabel)}` : ''}`;
+          if (busMarker) {
+            busMarker.setLatLng([nextLoc.lat, nextLoc.lng]);
+            busMarker.setPopupContent(label);
+          } else {
+            busMarker = L.circleMarker([nextLoc.lat, nextLoc.lng], {
+              radius: 10,
+              fillColor: '#17365D',
+              color: '#FFFFFF',
+              weight: 3,
+              fillOpacity: 1,
+            })
+              .addTo(map)
+              .bindPopup(label);
+          }
         },
         recenter() {
           if (busMarker) map.setView(busMarker.getLatLng(), 13, { animate: true });
@@ -532,6 +550,14 @@ export function mountRouteMap(container, { bus, route, selectedStopId = null, on
     highlightStop(stopId) {
       currentSelected = stopId;
       renderSvgFallback();
+    },
+    updateBusLocation(nextLoc) {
+      if (nextLoc) {
+        loc.status = nextLoc.status || 'live';
+        loc.lat = nextLoc.lat;
+        loc.lng = nextLoc.lng;
+        renderSvgFallback();
+      }
     },
     recenter() {},
     zoomIn() {},
