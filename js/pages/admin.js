@@ -6,7 +6,9 @@
  */
 import {
   adminCancelTicketBooking,
+  adminUpdateBusTicketConfig,
   adminUpdateTicketBooking,
+  computeSeatFare,
   adminDeleteAssignment,
   adminDeleteBus,
   adminDeleteConductor,
@@ -2143,6 +2145,64 @@ function renderBookingsPage(root, navigate) {
           </div>
         </section>
 
+        <section class="card stack-md" style="margin-bottom:var(--space-5);" aria-label="Bus ticket prices and details">
+          <div class="card__header" style="margin-bottom:0;">
+            <div>
+              <h2 class="card__title">Bus Ticket Prices &amp; Details</h2>
+              <span class="text-xs text-muted">Changes update live passenger fares, seat labels, and ticket info immediately.</span>
+            </div>
+          </div>
+          <div class="table-wrap" style="border:none; box-shadow:none;">
+            <table class="table">
+              <thead>
+                <tr>
+                  <th>Bus &amp; Route</th>
+                  <th>Base Fare</th>
+                  <th>Full-Route Fare</th>
+                  <th>Seat Type &amp; Notes</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${
+                  (s.buses || []).length
+                    ? (s.buses || [])
+                        .map((b) => {
+                          const tc = b.ticketConfig || {};
+                          const defaultFull = computeSeatFare(b, b.origin, b.destination);
+                          const displayBase = tc.baseFare ?? (b.type === 'Private' ? 420 : 45);
+                          const displayFull = tc.fullFare ?? defaultFull;
+                          return `
+                          <tr>
+                            <td>
+                              <div class="mono font-semibold">${escapeHtml(b.displayCode || b.busNumber)}</div>
+                              <div class="text-xs text-muted">${escapeHtml(b.type)} · ${escapeHtml(b.origin)} → ${escapeHtml(b.destination)}</div>
+                            </td>
+                            <td class="tabular font-semibold">₹${escapeHtml(displayBase)}</td>
+                            <td class="tabular font-semibold">₹${escapeHtml(displayFull)}</td>
+                            <td>
+                              <div class="text-sm font-medium">${escapeHtml(tc.seatType || (b.type === 'Private' ? 'Private Coach (2x2)' : 'Standard Seater'))}</div>
+                              ${
+                                tc.womanSeatsNote || tc.fareNotes
+                                  ? `<div class="text-xs text-muted">${escapeHtml([tc.womanSeatsNote, tc.fareNotes].filter(Boolean).join(' · '))}</div>`
+                                  : '<div class="text-xs text-muted">No custom notes</div>'
+                              }
+                            </td>
+                            <td>
+                              <button type="button" class="btn btn--primary btn--sm" data-edit-fare="${escapeHtml(b.busNumber)}">
+                                Edit Price &amp; Details
+                              </button>
+                            </td>
+                          </tr>`;
+                        })
+                        .join('')
+                    : `<tr><td colspan="5" style="text-align:center; padding:24px; color:var(--color-text-secondary);">No buses configured yet.</td></tr>`
+                }
+              </tbody>
+            </table>
+          </div>
+        </section>
+
         <div class="a-toolbar">
           <div class="a-toolbar__filters">
             <div class="search-box">
@@ -2241,6 +2301,88 @@ function renderBookingsPage(root, navigate) {
       btn.addEventListener('click', () => {
         statusFilter = btn.dataset.bkgFilter;
         draw();
+      });
+    });
+
+    root.querySelectorAll('[data-edit-fare]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const busCode = normalizeBusNumber(btn.dataset.editFare);
+        const busObj = (getState().buses || []).find(
+          (x) => normalizeBusNumber(x.busNumber) === busCode
+        );
+        if (!busObj) return;
+        const tc = busObj.ticketConfig || {};
+        const currentBase = tc.baseFare ?? (busObj.type === 'Private' ? 420 : 45);
+        const currentFull = tc.fullFare ?? computeSeatFare(busObj, busObj.origin, busObj.destination);
+
+        openModal({
+          title: `Edit Ticket Price & Details — ${busObj.displayCode || busObj.busNumber}`,
+          bodyHtml: `
+            <form id="edit-bus-fare-form" class="stack-md">
+              <div class="form-grid">
+                <div class="form-field">
+                  <label for="ef-base-fare" class="form-label">Base / Minimum Fare (₹)<span class="form-label__req">*</span></label>
+                  <input id="ef-base-fare" name="baseFare" type="number" min="1" max="50000" step="1" class="input tabular" value="${escapeHtml(currentBase)}" required />
+                </div>
+                <div class="form-field">
+                  <label for="ef-full-fare" class="form-label">Full-Route Fare (₹)<span class="form-label__req">*</span></label>
+                  <input id="ef-full-fare" name="fullFare" type="number" min="1" max="100000" step="1" class="input tabular" value="${escapeHtml(currentFull)}" required />
+                </div>
+                <div class="form-field form-field--full">
+                  <label for="ef-seat-type" class="form-label">Seat / Coach Type</label>
+                  <input id="ef-seat-type" name="seatType" class="input" maxlength="80" value="${escapeHtml(tc.seatType || '')}" placeholder="e.g. AC Seater (2x2), Semi-Sleeper, Ordinary Express" />
+                </div>
+                <div class="form-field form-field--full">
+                  <label for="ef-woman-note" class="form-label">Woman / Reserved Seat Note</label>
+                  <input id="ef-woman-note" name="womanSeatsNote" class="input" maxlength="160" value="${escapeHtml(tc.womanSeatsNote || '')}" placeholder="e.g. Rows 1–2 reserved for women passengers" />
+                </div>
+                <div class="form-field form-field--full">
+                  <label for="ef-boarding" class="form-label">Boarding Point Instructions</label>
+                  <input id="ef-boarding" name="boardingPoint" class="input" maxlength="160" value="${escapeHtml(tc.boardingPoint || '')}" placeholder="e.g. Platform 4 — arrive 15 minutes before departure" />
+                </div>
+                <div class="form-field form-field--full">
+                  <label for="ef-notes" class="form-label">Fare &amp; Cancellation Details</label>
+                  <textarea id="ef-notes" name="fareNotes" class="textarea" maxlength="240" placeholder="e.g. Cancellation allowed up to 2 hours before departure.">${escapeHtml(tc.fareNotes || '')}</textarea>
+                </div>
+              </div>
+              <p id="ef-form-err" class="form-error" hidden></p>
+            </form>
+          `,
+          footerButtons: [
+            { label: 'Cancel', variant: 'btn--secondary' },
+            {
+              label: 'Save Price & Details',
+              variant: 'btn--primary',
+              onClick: async (backdrop) => {
+                const form = backdrop.querySelector('#edit-bus-fare-form');
+                const errEl = backdrop.querySelector('#ef-form-err');
+                if (errEl) errEl.hidden = true;
+                try {
+                  await adminUpdateBusTicketConfig(busObj.busNumber, {
+                    baseFare: form.baseFare.value,
+                    fullFare: form.fullFare.value,
+                    seatType: form.seatType.value,
+                    womanSeatsNote: form.womanSeatsNote.value,
+                    boardingPoint: form.boardingPoint.value,
+                    fareNotes: form.fareNotes.value,
+                  });
+                  showToast({
+                    title: 'Ticket price updated',
+                    message: `${busObj.displayCode || busObj.busNumber} fare and ticket details are now live.`,
+                    type: 'success',
+                  });
+                  draw();
+                } catch (err) {
+                  if (errEl) {
+                    errEl.textContent = err?.message || 'Unable to update ticket price.';
+                    errEl.hidden = false;
+                  }
+                  return false;
+                }
+              },
+            },
+          ],
+        });
       });
     });
 

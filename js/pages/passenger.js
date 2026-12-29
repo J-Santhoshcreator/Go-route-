@@ -2061,8 +2061,9 @@ export async function renderBookTicketPage(root, initialBusNumber = '', _navigat
     const isSelected = code === selectedBusNumber;
     const info = getBusTimingInfo(b);
     const title = b.displayCode || b.busNumber;
+    const tc = b.ticketConfig || null;
     const subParts = [
-      b.type === 'Private' ? 'Private Coach' : 'Government Service',
+      tc?.seatType || (b.type === 'Private' ? 'Private Coach' : 'Government Service'),
       info.routeName && info.routeName !== `${b.origin} - ${b.destination}` ? info.routeName : '',
     ].filter(Boolean);
     const metaParts = [
@@ -2526,6 +2527,12 @@ export async function renderBookTicketPage(root, initialBusNumber = '', _navigat
 
                     ${(() => {
                       const activeInfo = getBusTimingInfo(bus);
+                      const tc = bus.ticketConfig || null;
+                      const detailLines = [
+                        tc?.womanSeatsNote ? `Reserved Seats: ${tc.womanSeatsNote}` : '',
+                        tc?.boardingPoint ? `Boarding: ${tc.boardingPoint}` : '',
+                        tc?.fareNotes ? `Note: ${tc.fareNotes}` : '',
+                      ].filter(Boolean);
                       return `
                         <div class="bk-selected-timing-strip">
                           <div>
@@ -2534,6 +2541,14 @@ export async function renderBookTicketPage(root, initialBusNumber = '', _navigat
                           </div>
                           <span>${escapeHtml(bus.displayCode || bus.busNumber)}${activeInfo.durationLabel ? ` · ${escapeHtml(activeInfo.durationLabel)}` : ''}</span>
                         </div>
+                        ${
+                          detailLines.length
+                            ? `<div class="alert alert--info" style="font-size:var(--text-xs);">
+                                ${icons.info(15)}
+                                <span>${detailLines.map((line) => escapeHtml(line)).join(' · ')}</span>
+                              </div>`
+                            : ''
+                        }
                       `;
                     })()}
 

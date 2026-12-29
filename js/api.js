@@ -2286,6 +2286,7 @@ export async function adminSaveBus(busData, existingId = null) {
             breakEtaMin: prevDp.breakEtaMin ?? null,
           }
         : null,
+    ticketConfig: prevBus?.ticketConfig || null,
     createdAt: createdAtVal,
     updatedAt: serverTimestamp(),
   };
@@ -3038,8 +3039,31 @@ const VALID_SEAT_CODES = new Set(
 
 export function computeSeatFare(bus, boardingStop = '', dropStop = '') {
   const isPrivate = bus?.type === 'Private';
-  const baseFare = isPrivate ? 420 : 45;
+  const tc = bus?.ticketConfig || null;
+  const customBase = Number(tc?.baseFare);
+  const customFull = Number(tc?.fullFare);
+  const hasCustomBase = Number.isFinite(customBase) && customBase > 0;
+  const hasCustomFull = Number.isFinite(customFull) && customFull > 0;
+  const baseFare = hasCustomBase ? Math.round(customBase) : isPrivate ? 420 : 45;
   const stops = bus?.route?.stops || [];
+
+  if (hasCustomFull && hasCustomBase) {
+    if (stops.length >= 2 && boardingStop && dropStop) {
+      const idx1 = stops.findIndex((s) => s.name === boardingStop);
+      const idx2 = stops.findIndex((s) => s.name === dropStop);
+      if (idx1 !== -1 && idx2 !== -1 && idx2 > idx1) {
+        const ratio = (idx2 - idx1) / Math.max(1, stops.length - 1);
+        const raw = customBase + Math.max(0, customFull - customBase) * ratio;
+        return Math.max(baseFare, Math.round(raw / 5) * 5);
+      }
+    }
+    return Math.round(customFull);
+  }
+
+  if (hasCustomFull) {
+    return Math.round(customFull);
+  }
+
   if (stops.length >= 2 && boardingStop && dropStop) {
     const idx1 = stops.findIndex((s) => s.name === boardingStop);
     const idx2 = stops.findIndex((s) => s.name === dropStop);
@@ -3049,7 +3073,7 @@ export function computeSeatFare(bus, boardingStop = '', dropStop = '') {
       if (isPrivate) {
         return Math.max(180, Math.round((baseFare + distKm * 0.65 * ratio) / 10) * 10);
       }
-      return Math.max(20, Math.round((20 + distKm * 1.2 * ratio) / 5) * 5);
+      return Math.max(20, Math.round((baseFare + distKm * 1.2 * ratio) / 5) * 5);
     }
   }
   return baseFare;
@@ -3436,5 +3460,43 @@ export async function adminUpdateTicketBooking(bookingId, updates) {
     await hydrateAdminState();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `ticketBookings/${bookingId}`);
+  }
+}
+
+export async function adminUpdateBusTicketConfig(busNumber, config = {}) {
+  if (!getAdminSession()) throw new Error('Administrator authentication required.');
+  const code = normalizeBusNumber(busNumber);
+  if (!code) throw new Error('Invalid bus number.');
+
+  const baseFare = Number(config.baseFare);
+  const fullFare = Number(config.fullFare);
+  if (!Number.isFinite(baseFare) || baseFare < 1 || baseFare > 50000) {
+    throw new Error('Base fare must be between ₹1 and ₹50,000.');
+  }
+  if (!Number.isFinite(fullFare) || fullFare < baseFare || fullFare > 100000) {
+    throw new Error('Full-route fare must be greater than or equal to the base fare (max ₹100,000).');
+  }
+
+  const ticketConfig = {
+    baseFare: Math.round(baseFare),
+    fullFare: Math.round(fullFare),
+    seatType: String(config.seatType || '').trim().slice(0, 80),
+    womanSeatsNote: String(config.womanSeatsNote || '').trim().slice(0, 160),
+    boardingPoint: String(config.boardingPoint || '').trim().slice(0, 160),
+    fareNotes: String(config.fareNotes || '').trim().slice(0, 240),
+  };
+
+  try {
+    await updateDoc(doc(db, 'buses', code), {
+      ticketConfig,
+      updatedAt: serverTimestamp(),
+    });
+    await logActivityToFirestore(
+      `Updated ticket pricing & details for ${code} (₹${ticketConfig.baseFare}–₹${ticketConfig.fullFare})`
+    );
+    await hydrateAdminState();
+    return ticketConfig;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `buses/${code}`);
   }
 }

@@ -216,7 +216,12 @@ async function bootstrap() {
   app.use((req: Request, res: Response, next) => {
     const reqPath = req.path || '';
     const isBlockedAdminPath = /^\/admin(\/|\.html|$)/i.test(reqPath);
+    const isViteDevFirebaseModule =
+      !IS_PROD &&
+      reqPath === '/firebase-applet-config.json' &&
+      Object.prototype.hasOwnProperty.call(req.query, 'import');
     const isBlockedSensitiveFile =
+      !isViteDevFirebaseModule &&
       /^\/(\.env|\.git|firebase-applet-config|firestore\.rules|firebase-blueprint|security_spec|server\.ts|package\.json|bun\.lock|eslint\.config|vite\.config)/i.test(
         reqPath
       );

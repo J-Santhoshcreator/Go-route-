@@ -87,6 +87,7 @@
         "active": { "type": "boolean" },
         "qrActive": { "type": "boolean" },
         "destinationProgress": { "type": "object" },
+        "ticketConfig": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

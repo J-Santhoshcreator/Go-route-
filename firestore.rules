@@ -153,7 +153,7 @@ service cloud.firestore {
           'id', 'busNumber', 'displayCode', 'type', 'origin', 'destination',
           'departureTime', 'tripStatus', 'activeTripCode', 'routeId', 'driverId',
           'conductorId', 'driverSummary', 'conductorSummary', 'qrPhotoUrl', 'active', 'qrActive',
-          'destinationProgress', 'createdAt', 'updatedAt'
+          'destinationProgress', 'ticketConfig', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidId(data.busNumber)
@@ -173,6 +173,7 @@ service cloud.firestore {
         && data.active is bool
         && data.qrActive is bool
         && (!('destinationProgress' in data) || data.destinationProgress == null || data.destinationProgress is map)
+        && (!('ticketConfig' in data) || data.ticketConfig == null || data.ticketConfig is map)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
