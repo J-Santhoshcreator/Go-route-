@@ -171,16 +171,46 @@ export function setButtonLoading(button, isLoading, loadingText = 'Processing...
   if (isLoading) {
     if (!button.dataset.origHtml) button.dataset.origHtml = button.innerHTML;
     button.disabled = true;
+    button.classList.remove('is-success', 'is-error-shake');
     button.classList.add('is-loading');
     button.innerHTML = `<span class="spinner" aria-hidden="true"></span><span>${escapeHtml(loadingText)}</span>`;
   } else {
     button.disabled = false;
-    button.classList.remove('is-loading');
+    button.classList.remove('is-loading', 'is-success');
     if (button.dataset.origHtml) {
       button.innerHTML = button.dataset.origHtml;
       delete button.dataset.origHtml;
     }
   }
+}
+
+export function setButtonSuccess(button, successText = 'Sent') {
+  if (!button) return;
+  if (!button.dataset.origHtml) button.dataset.origHtml = button.innerHTML;
+  button.disabled = true;
+  button.classList.remove('is-loading', 'is-error-shake');
+  button.classList.add('btn--load-check', 'is-success');
+  button.innerHTML = `
+    <svg class="btn-check-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path class="btn-check-svg__path" d="M20 6L9 17l-5-5"/>
+    </svg>
+    <span>${escapeHtml(successText)}</span>
+  `;
+}
+
+export function triggerButtonShake(button, durationMs = 680) {
+  if (!button) return;
+  button.classList.remove('is-loading', 'is-success', 'is-error-shake');
+  // Force reflow so rapid repeated errors replay the shake animation.
+  void button.offsetWidth;
+  button.classList.add('is-error-shake');
+  const clear = () => {
+    button.classList.remove('is-error-shake');
+  };
+  button.addEventListener('animationend', () => {
+    window.setTimeout(clear, 180);
+  }, { once: true });
+  window.setTimeout(clear, durationMs);
 }
 
 export function showFullscreenLoader(text = 'Refreshing location data...') {

@@ -17,7 +17,7 @@ import {
 } from '../api.js';
 import { auth, sendCurrentUserPasswordReset, signOutFirebase } from '../firebase.js';
 import { icons } from '../icons.js';
-import { renderBrand, setButtonLoading, showToast } from '../ui.js';
+import { renderBrand, setButtonLoading, showToast, triggerButtonShake } from '../ui.js';
 import { escapeHtml, normalizeBusNumber } from '../utils.js';
 
 const ROLES = [
@@ -44,6 +44,7 @@ export function renderUnifiedLoginCard({
   let showBusFallback = false;
   let emailDraft = '';
   let otpSentToEmail = '';
+  let shakeTargetId = '';
 
   const goToPassengerBus = (busNumber) => {
     const encoded = encodeURIComponent(normalizeBusNumber(busNumber));
@@ -311,6 +312,7 @@ export function renderUnifiedLoginCard({
         const raw = ticketInput.value.trim();
         if (!raw) {
           errorMsg = 'Please enter your ticket or booking number.';
+          shakeTargetId = 'passenger-login-btn';
           render();
           contentHost.querySelector('#login-ticket-input')?.focus();
           return;
@@ -326,6 +328,7 @@ export function renderUnifiedLoginCard({
           goToPassengerBus(result.bus.busNumber);
         } catch (err) {
           errorMsg = err?.message || 'Unable to find that ticket number.';
+          shakeTargetId = 'passenger-login-btn';
           render();
         }
       });
@@ -348,6 +351,7 @@ export function renderUnifiedLoginCard({
         const val = busInput?.value.trim() || '';
         if (!val) {
           errorMsg = 'Please enter a bus number.';
+          shakeTargetId = 'fallback-bus-btn';
           render();
           return;
         }
@@ -356,6 +360,7 @@ export function renderUnifiedLoginCard({
           await onFindByBusNumber(val);
         } catch (err) {
           errorMsg = err?.message || 'Bus not found.';
+          shakeTargetId = 'fallback-bus-btn';
           render();
         }
       });
@@ -435,6 +440,7 @@ export function renderUnifiedLoginCard({
 
         if (!email || !password) {
           errorMsg = 'Enter both your email ID and password.';
+          shakeTargetId = 'email-signin-btn';
           render();
           return;
         }
@@ -467,6 +473,7 @@ export function renderUnifiedLoginCard({
             unauthorizedEmail = err.email || '';
           }
           errorMsg = err?.message || 'Sign-in failed.';
+          shakeTargetId = 'email-signin-btn';
           render();
         }
       });
@@ -474,9 +481,11 @@ export function renderUnifiedLoginCard({
       const sendOtpLink = async (targetEmail, btnEl) => {
         errorMsg = '';
         unauthorizedEmail = '';
+        const targetBtnId = btnEl?.id || 'send-otp-link-btn';
         const clean = String(targetEmail || '').trim();
         if (!clean) {
           errorMsg = 'Enter your email ID.';
+          shakeTargetId = targetBtnId;
           render();
           return;
         }
@@ -493,6 +502,7 @@ export function renderUnifiedLoginCard({
           render();
         } catch (err) {
           errorMsg = err?.message || 'Unable to send Email OTP link.';
+          shakeTargetId = targetBtnId;
           render();
         }
       };
@@ -543,6 +553,7 @@ export function renderUnifiedLoginCard({
             unauthorizedEmail = err.email || auth.currentUser?.email || '';
           }
           errorMsg = err?.message || 'Sign-in failed.';
+          shakeTargetId = btnEl?.id || '';
           render();
         }
       };
@@ -564,6 +575,12 @@ export function renderUnifiedLoginCard({
         otpSentToEmail = '';
         render();
       });
+    }
+
+    if (shakeTargetId) {
+      const targetBtn = contentHost.querySelector(`#${shakeTargetId}`);
+      shakeTargetId = '';
+      triggerButtonShake(targetBtn);
     }
   };
 

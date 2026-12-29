@@ -58,6 +58,7 @@ import {
   renderBusAnimation,
   renderBusSkeleton,
   setButtonLoading,
+  setButtonSuccess,
   showAlertModal,
   showFullscreenLoader,
   showToast,
@@ -1759,7 +1760,7 @@ export function renderExtraTimePage(root, busNumber) {
 
                   <div class="row-between" style="flex-wrap:wrap;">
                     <span class="text-xs text-muted">Submission does not guarantee the bus will wait.</span>
-                    <button type="submit" id="et-submit-btn" class="btn btn--primary btn--lg">Send Request</button>
+                    <button type="submit" id="et-submit-btn" class="btn btn--primary btn--lg btn--load-check">Send Request</button>
                   </div>
                 </form>`
           }
@@ -1837,11 +1838,13 @@ export function renderExtraTimePage(root, busNumber) {
       setButtonLoading(submitBtn, true, 'Sending request...');
       try {
         submittedResult = await submitExtraTimeRequest(data);
+        setButtonSuccess(submitBtn, 'Request Sent');
         showToast({
           title: 'Request sent',
           message: `Request Reference: ${submittedResult.requestId}`,
           type: 'success',
         });
+        await new Promise((resolve) => window.setTimeout(resolve, 900));
         draw();
       } catch (err) {
         showToast({ title: 'Submission failed', message: err.message, type: 'danger' });
@@ -2145,7 +2148,7 @@ export function renderEmergencyPage(root, busNumber) {
 
                   <div class="row-between" style="flex-wrap:wrap;">
                     <a href="#/bus/${encodeURIComponent(bus.busNumber)}" class="btn btn--secondary">Cancel</a>
-                    <button type="submit" id="emg-submit-btn" class="btn btn--danger btn--lg">Submit Emergency Report</button>
+                    <button type="submit" id="emg-submit-btn" class="btn btn--danger btn--lg btn--load-check">Submit Emergency Report</button>
                   </div>
                 </form>`
           }
@@ -2222,11 +2225,13 @@ export function renderEmergencyPage(root, busNumber) {
           description,
         });
         void sendEmergencyAlertEmail(submitted);
+        setButtonSuccess(submitBtn, 'Report Sent');
         showToast({
           title: 'Emergency report recorded',
           message: `Reference: ${submitted.requestId}`,
           type: 'warning',
         });
+        await new Promise((resolve) => window.setTimeout(resolve, 900));
         draw();
       } catch (err) {
         showToast({ title: 'Could not submit report', message: err.message, type: 'danger' });
