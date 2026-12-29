@@ -1,39 +1,67 @@
 /**
- * GoRoute REST API Service Module
- * Connects the Passenger, Staff, and Admin portals to the Express + Socket.IO backend (/api)
- * and mirrors records to Firebase Auth & Firestore (js/firebase.js) when signed in.
+ * GoRoute Firebase Auth & Cloud Firestore Service Layer
+ * Connects Passenger, Staff, and Admin portals to Cloud Firestore and Firebase Auth (Google Sign-In).
  */
 import { APP_CONFIG } from './config.js';
+import { createDemoState } from './demo-data.js';
 import {
-  deleteStaffEmailFromFirestore,
-  signInWithGooglePopup,
+  OperationType,
+  auth,
+  changeCurrentUserPassword,
+  completeEmailOtpSignIn,
+  db,
+  emailToKey,
+  handleFirestoreError,
+  isBootstrappedAdminEmail,
+  phoneToKey,
+  sendCurrentUserPasswordReset,
+  sendEmailOtpSignInLink,
+  signInWithApple,
+  signInWithEmailPassword,
+  signInWithGoogle,
   signOutFirebase,
-  syncBusLocationToFirestore,
-  syncBusToFirestore,
-  syncEmergencyReportToFirestore,
-  syncExtraTimeRequestToFirestore,
-  syncRouteToFirestore,
-  syncStaffDirectoryToFirestore,
-  syncStaffInviteToFirestore,
-  syncUserProfileToFirestore,
 } from './firebase.js';
 import {
-  addActivity,
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  orderBy,
+  query,
+  runTransaction,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import {
+  addSavedBooking,
   addTrackedRequestId,
   clearAdminSession,
+  clearPassengerSession,
   clearSession,
-  getAdminToken,
+  getAdminSession,
   getOrCreateDeviceId,
+  getPassengerSession,
+  getSavedBookings,
   getSession,
-  getStaffAuthVerifier,
-  getStaffToken,
   getState,
   saveAdminSession,
+  savePassengerSession,
   saveSession,
-  saveStaffAuthVerifier,
   setState,
 } from './store.js';
-import { generateId, normalizeBusNumber, todayISO } from './utils.js';
+import {
+  generateId,
+  isValidEmail,
+  maskContact,
+  normalizeBusNumber,
+  normalizeTicketKey,
+  todayISO,
+} from './utils.js';
 
 function normalizeEmail(email) {
   return String(email || '').trim().toLowerCase();
@@ -72,162 +100,1375 @@ function assertUniqueStaffContact(draft, { email, phone, excludeId = null }) {
   }
 }
 
-async function computeSaltedHash(password, salt) {
-  const input = `${salt}:${password}`;
-  if (typeof crypto !== 'undefined' && crypto.subtle && typeof TextEncoder !== 'undefined') {
-    const buf = new TextEncoder().encode(input);
-    const digest = await crypto.subtle.digest('SHA-256', buf);
-    return Array.from(new Uint8Array(digest))
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join('');
+function serializeValue(val) {
+  if (val && typeof val.toDate === 'function') {
+    return val.toDate().toISOString();
   }
-  let h1 = 0xdeadbeef ^ input.length;
-  let h2 = 0x41c6ce57 ^ input.length;
-  for (let i = 0; i < input.length; i++) {
-    const ch = input.charCodeAt(i);
-    h1 = Math.imul(h1 ^ ch, 2654435761);
-    h2 = Math.imul(h2 ^ ch, 1597334677);
-  }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0');
+  return val;
 }
 
-function generateSalt() {
-  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
-    const arr = new Uint8Array(12);
-    crypto.getRandomValues(arr);
-    return Array.from(arr)
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join('');
+function snapToObj(snap) {
+  const raw = snap.data() || {};
+  const obj = {};
+  for (const [k, v] of Object.entries(raw)) {
+    obj[k] = serializeValue(v);
   }
-  return `${Date.now().toString(16)}${Math.random().toString(16).slice(2, 10)}`;
-}
-
-const delay = (ms = 240) => new Promise((resolve) => setTimeout(resolve, ms));
-
-function resolveAuthToken(endpoint, authMode) {
-  if (authMode === 'none') return null;
-  if (authMode === 'admin') return getAdminToken();
-  if (authMode === 'staff') return getStaffToken() || getAdminToken();
-  if (endpoint.startsWith('/admin/')) return getAdminToken();
-  if (endpoint.startsWith('/staff/')) return getStaffToken() || getAdminToken();
-  return getStaffToken() || getAdminToken() || null;
-}
-
-async function requestJson(endpoint, options = {}) {
-  const { auth = 'auto', headers: extraHeaders = {}, ...fetchOpts } = options;
-  const url = `${APP_CONFIG.API_BASE_URL}${endpoint}`;
-  const headers = {
-    'Content-Type': 'application/json',
-    'x-device-id': getOrCreateDeviceId(),
-    ...extraHeaders,
-  };
-  const token = resolveAuthToken(endpoint, auth);
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
-
-  const response = await fetch(url, {
-    ...fetchOpts,
-    headers,
-  });
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const err = new Error(payload.message || `Request failed (${response.status})`);
-    err.status = response.status;
-    err.payload = payload;
-    throw err;
-  }
-  return payload;
-}
-
-function isApiMode() {
-  return APP_CONFIG.MODE === 'api';
+  return obj;
 }
 
 function upsertByKey(list, item, key) {
   const next = Array.isArray(list) ? [...list] : [];
   const idx = next.findIndex((x) => x[key] === item[key]);
-  if (idx !== -1) next[idx] = item;
+  if (idx !== -1) next[idx] = { ...next[idx], ...item };
   else next.unshift(item);
   return next;
 }
 
-/* ---------- 0. Backend Hydration ---------- */
-export async function hydratePublicState() {
-  if (!isApiMode()) return getState();
-  const data = await requestJson('/state/public', { auth: 'optional' });
-  setState((draft) => {
-    if (Array.isArray(data.buses)) draft.buses = data.buses;
-    if (Array.isArray(data.routes)) draft.routes = data.routes;
-    if (Array.isArray(data.extraTimeRequests)) {
-      const merged = [...data.extraTimeRequests];
-      (draft.extraTimeRequests || []).forEach((localReq) => {
-        if (!merged.some((r) => r.requestId === localReq.requestId)) {
-          merged.push(localReq);
+function buildDriverSummary(driver) {
+  if (!driver) return null;
+  return {
+    id: driver.id,
+    fullName: driver.fullName,
+    maskedPhone: maskContact(driver.phone),
+    licenceStatus: driver.licenceStatus || 'Pending',
+    photoUrl: String(driver.photoUrl || '').trim(),
+  };
+}
+
+function buildConductorSummary(conductor) {
+  if (!conductor) return null;
+  return {
+    id: conductor.id,
+    fullName: conductor.fullName,
+    maskedPhone: maskContact(conductor.phone),
+    verificationStatus: conductor.verificationStatus || 'Pending',
+    photoUrl: String(conductor.photoUrl || '').trim(),
+  };
+}
+
+function defaultLocationForBus(busNumber, busLocation = null) {
+  const nowIso = new Date().toISOString();
+  const base = busLocation || {};
+  const loc = {
+    busNumber,
+    status: ['live', 'stale', 'unavailable', 'disconnected'].includes(base.status)
+      ? base.status
+      : 'unavailable',
+    currentLabel: base.currentLabel || 'No live GPS source connected',
+    lastUpdated: base.lastUpdated || nowIso,
+    updatedAt: serverTimestamp(),
+  };
+  if (typeof base.lat === 'number' && !Number.isNaN(base.lat)) loc.lat = base.lat;
+  if (typeof base.lng === 'number' && !Number.isNaN(base.lng)) loc.lng = base.lng;
+  if (typeof base.accuracy === 'number' && !Number.isNaN(base.accuracy)) loc.accuracy = base.accuracy;
+  if (typeof base.nextStopDistanceKm === 'number') loc.nextStopDistanceKm = base.nextStopDistanceKm;
+  if (typeof base.nextStopEtaMin === 'number') loc.nextStopEtaMin = base.nextStopEtaMin;
+  if (auth.currentUser?.uid) loc.updatedByUid = auth.currentUser.uid;
+  return loc;
+}
+
+function mergeBusesWithLocationsAndRoutes(buses, locations, routes) {
+  const locMap = new Map(
+    (locations || []).map((l) => [normalizeBusNumber(l.busNumber), l])
+  );
+  const routeMap = new Map((routes || []).map((r) => [r.id, r]));
+
+  return (buses || []).map((bus) => {
+    const code = normalizeBusNumber(bus.busNumber);
+    const loc = locMap.get(code) || bus.location || {
+      busNumber: code,
+      status: 'unavailable',
+      currentLabel: 'No live GPS source connected',
+      lastUpdated: null,
+    };
+    const route = bus.routeId ? routeMap.get(bus.routeId) || null : null;
+    const driver = bus.driverSummary
+      ? {
+          id: bus.driverSummary.id,
+          fullName: bus.driverSummary.fullName,
+          phone: bus.driverSummary.maskedPhone,
+          licenceStatus: bus.driverSummary.licenceStatus,
+          photoUrl: bus.driverSummary.photoUrl || '',
+        }
+      : null;
+    const conductor = bus.conductorSummary
+      ? {
+          id: bus.conductorSummary.id,
+          fullName: bus.conductorSummary.fullName,
+          phone: bus.conductorSummary.maskedPhone,
+          verificationStatus: bus.conductorSummary.verificationStatus,
+          photoUrl: bus.conductorSummary.photoUrl || '',
+        }
+      : null;
+
+    return {
+      ...bus,
+      location: loc,
+      route,
+      driver,
+      conductor,
+    };
+  });
+}
+
+async function logActivityToFirestore(text) {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return null;
+  const id = generateId('ACT');
+  const now = new Date().toISOString();
+  const payload = {
+    id,
+    text: String(text || '').slice(0, 400),
+    time: now,
+    actorUid: uid,
+    createdAt: serverTimestamp(),
+  };
+  const path = `activities/${id}`;
+  try {
+    await setDoc(doc(db, 'activities', id), payload);
+    setState((draft) => {
+      draft.activities = draft.activities || [];
+      draft.activities.unshift({ id, text: payload.text, time: now, actorUid: uid });
+      draft.activities = draft.activities.slice(0, 50);
+      return draft;
+    });
+    return { id, text: payload.text, time: now };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+/* ---------- 0. Initial Firestore Seed (Admin only, when empty) ---------- */
+let seedPromise = null;
+
+export async function seedInitialFirestoreIfNeeded() {
+  if (!auth.currentUser) return false;
+  if (seedPromise) return seedPromise;
+
+  seedPromise = (async () => {
+    try {
+      const [busesCheck, lookupsCheck, phoneRosterCheck] = await Promise.all([
+        getDocs(query(collection(db, 'buses'), limit(1))),
+        getDocs(query(collection(db, 'ticketLookups'), limit(1))),
+        getDocs(query(collection(db, 'staffPhoneRoster'), limit(1))),
+      ]);
+      const needsBaseSeed = busesCheck.empty;
+      const needsPhoneRosterSeed = phoneRosterCheck.empty;
+      const needsDepSeed = busesCheck.empty || lookupsCheck.empty;
+      if (!needsBaseSeed && !needsDepSeed && !needsPhoneRosterSeed) return false;
+
+      const demo = createDemoState();
+      const uid = auth.currentUser.uid;
+      const driverMap = new Map(demo.drivers.map((d) => [d.id, d]));
+      const condMap = new Map(demo.conductors.map((c) => [c.id, c]));
+
+      if (needsBaseSeed) {
+        // Phase 1: Base collections (routes, drivers, conductors, staffRoster, buses)
+        const baseBatch = writeBatch(db);
+
+        for (const route of demo.routes) {
+          baseBatch.set(doc(db, 'routes', route.id), {
+            id: route.id,
+            name: route.name,
+            origin: route.origin,
+            destination: route.destination,
+            distanceKm: Number(route.distanceKm) || 0,
+            stops: route.stops || [],
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        for (const drv of demo.drivers) {
+          baseBatch.set(doc(db, 'drivers', drv.id), {
+            id: drv.id,
+            fullName: drv.fullName,
+            phone: drv.phone,
+            email: drv.email,
+            licenceStatus: drv.licenceStatus || 'Pending',
+            assignedBusNumber: normalizeBusNumber(drv.assignedBusNumber || ''),
+            photoUrl: drv.photoUrl || '',
+            status: drv.status || 'Active',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+
+          const eKey = emailToKey(drv.email);
+          if (eKey) {
+            baseBatch.set(doc(db, 'staffRoster', eKey), {
+              emailKey: eKey,
+              email: normalizeEmail(drv.email),
+              staffId: drv.id,
+              staffType: 'Driver',
+              fullName: drv.fullName,
+              assignedBusNumber: normalizeBusNumber(drv.assignedBusNumber || ''),
+              status: drv.status || 'Active',
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          const pKey = phoneToKey(drv.phone);
+          if (pKey) {
+            baseBatch.set(doc(db, 'staffPhoneRoster', pKey), {
+              phoneKey: pKey,
+              phone: String(drv.phone || '').trim(),
+              email: normalizeEmail(drv.email),
+              staffId: drv.id,
+              staffType: 'Driver',
+              fullName: drv.fullName,
+              assignedBusNumber: normalizeBusNumber(drv.assignedBusNumber || ''),
+              status: drv.status || 'Active',
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+
+        for (const cnd of demo.conductors) {
+          baseBatch.set(doc(db, 'conductors', cnd.id), {
+            id: cnd.id,
+            fullName: cnd.fullName,
+            phone: cnd.phone,
+            email: cnd.email,
+            assignedBusNumber: normalizeBusNumber(cnd.assignedBusNumber || ''),
+            photoUrl: cnd.photoUrl || '',
+            status: cnd.status || 'Active',
+            verificationStatus: cnd.verificationStatus || 'Verified',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+
+          const eKey = emailToKey(cnd.email);
+          if (eKey) {
+            baseBatch.set(doc(db, 'staffRoster', eKey), {
+              emailKey: eKey,
+              email: normalizeEmail(cnd.email),
+              staffId: cnd.id,
+              staffType: 'Conductor',
+              fullName: cnd.fullName,
+              assignedBusNumber: normalizeBusNumber(cnd.assignedBusNumber || ''),
+              status: cnd.status || 'Active',
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          const pKey = phoneToKey(cnd.phone);
+          if (pKey) {
+            baseBatch.set(doc(db, 'staffPhoneRoster', pKey), {
+              phoneKey: pKey,
+              phone: String(cnd.phone || '').trim(),
+              email: normalizeEmail(cnd.email),
+              staffId: cnd.id,
+              staffType: 'Conductor',
+              fullName: cnd.fullName,
+              assignedBusNumber: normalizeBusNumber(cnd.assignedBusNumber || ''),
+              status: cnd.status || 'Active',
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+
+        for (const bus of demo.buses) {
+          const code = normalizeBusNumber(bus.busNumber);
+          const drv = bus.driverId ? driverMap.get(bus.driverId) : null;
+          const cnd = bus.conductorId ? condMap.get(bus.conductorId) : null;
+          baseBatch.set(doc(db, 'buses', code), {
+            id: bus.id || code,
+            busNumber: code,
+            displayCode: bus.displayCode || code,
+            type: bus.type || 'Government',
+            origin: bus.origin,
+            destination: bus.destination,
+            departureTime: bus.departureTime || '08:00',
+            tripStatus: bus.tripStatus || 'On Time',
+            activeTripCode: bus.activeTripCode || `TRP-${code.slice(-4)}`,
+            routeId: bus.routeId || '',
+            driverId: bus.driverId || '',
+            conductorId: bus.conductorId || '',
+            driverSummary: buildDriverSummary(drv),
+            conductorSummary: buildConductorSummary(cnd),
+            active: Boolean(bus.active),
+            qrActive: Boolean(bus.qrActive),
+            qrPhotoUrl: bus.qrPhotoUrl || '',
+            destinationProgress: bus.destinationProgress || null,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        await baseBatch.commit();
+      }
+
+      // Phase 2: Bus-dependent collections (locations, assignments, verification feeds, ticketLookups, activities)
+      const [locCheck, asnCheck, govtCheck, privCheck, actCheck] = needsBaseSeed
+        ? [{ empty: true }, { empty: true }, { empty: true }, { empty: true }, { empty: true }]
+        : await Promise.all([
+            getDocs(query(collection(db, 'locations'), limit(1))),
+            getDocs(query(collection(db, 'assignments'), limit(1))),
+            getDocs(query(collection(db, 'govtTicketFeed'), limit(1))),
+            getDocs(query(collection(db, 'privateBookings'), limit(1))),
+            getDocs(query(collection(db, 'activities'), limit(1))),
+          ]);
+
+      const depBatch = writeBatch(db);
+      let depCount = 0;
+
+      if (locCheck.empty) {
+        for (const bus of demo.buses) {
+          const code = normalizeBusNumber(bus.busNumber);
+          depBatch.set(doc(db, 'locations', code), defaultLocationForBus(code, bus.location));
+          depCount += 1;
+        }
+      }
+
+      if (asnCheck.empty) {
+        for (const asn of demo.assignments) {
+          depBatch.set(doc(db, 'assignments', asn.id), {
+            id: asn.id,
+            busNumber: normalizeBusNumber(asn.busNumber),
+            driverId: asn.driverId || '',
+            conductorId: asn.conductorId || '',
+            startDate: asn.startDate,
+            endDate: asn.endDate,
+            notes: asn.notes || '',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          depCount += 1;
+        }
+      }
+
+      demo.govtTicketFeed.forEach((t, idx) => {
+        const id = `TKT-SEED-${idx + 1}`;
+        const busNum = normalizeBusNumber(t.busNumber);
+        const ticketKey = normalizeTicketKey(t.ticketId);
+        if (govtCheck.empty) {
+          depBatch.set(doc(db, 'govtTicketFeed', id), {
+            id,
+            busNumber: busNum,
+            ticketId: ticketKey,
+            passengerName: t.passengerName,
+            issuedAt: new Date().toISOString(),
+            issuedByUid: uid,
+            createdAt: serverTimestamp(),
+          });
+          depCount += 1;
+        }
+        if (ticketKey && lookupsCheck.empty) {
+          depBatch.set(doc(db, 'ticketLookups', ticketKey), {
+            ticketKey,
+            busNumber: busNum,
+            sourceType: 'govt',
+            active: true,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          depCount += 1;
         }
       });
-      draft.extraTimeRequests = merged;
+
+      demo.privateBookings.forEach((b, idx) => {
+        const id = `BKG-SEED-${idx + 1}`;
+        const busNum = normalizeBusNumber(b.busNumber);
+        const ticketKey = normalizeTicketKey(b.referenceId);
+        if (privCheck.empty) {
+          depBatch.set(doc(db, 'privateBookings', id), {
+            id,
+            busNumber: busNum,
+            referenceId: ticketKey,
+            passengerName: b.passengerName,
+            addedAt: new Date().toISOString(),
+            addedByUid: uid,
+            createdAt: serverTimestamp(),
+          });
+          depCount += 1;
+        }
+        if (ticketKey && lookupsCheck.empty) {
+          depBatch.set(doc(db, 'ticketLookups', ticketKey), {
+            ticketKey,
+            busNumber: busNum,
+            sourceType: 'private',
+            active: true,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          depCount += 1;
+        }
+      });
+
+      if (actCheck.empty) {
+        demo.activities.forEach((act) => {
+          depBatch.set(doc(db, 'activities', act.id), {
+            id: act.id,
+            text: act.text,
+            time: act.time,
+            actorUid: uid,
+            createdAt: serverTimestamp(),
+          });
+          depCount += 1;
+        });
+      }
+
+      if (depCount > 0) {
+        await depBatch.commit();
+      }
+
+      if (!needsBaseSeed && needsPhoneRosterSeed) {
+        const [existingDriversSnap, existingCondsSnap] = await Promise.all([
+          getDocs(collection(db, 'drivers')),
+          getDocs(collection(db, 'conductors')),
+        ]);
+        const phoneBatch = writeBatch(db);
+        let phoneCount = 0;
+
+        existingDriversSnap.docs.forEach((dSnap) => {
+          const drv = snapToObj(dSnap);
+          const pKey = phoneToKey(drv.phone);
+          if (pKey) {
+            phoneBatch.set(doc(db, 'staffPhoneRoster', pKey), {
+              phoneKey: pKey,
+              phone: String(drv.phone || '').trim(),
+              email: normalizeEmail(drv.email),
+              staffId: drv.id,
+              staffType: 'Driver',
+              fullName: drv.fullName || 'Driver',
+              assignedBusNumber: normalizeBusNumber(drv.assignedBusNumber || ''),
+              status: drv.status || 'Active',
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            phoneCount += 1;
+          }
+        });
+
+        existingCondsSnap.docs.forEach((cSnap) => {
+          const cnd = snapToObj(cSnap);
+          const pKey = phoneToKey(cnd.phone);
+          if (pKey) {
+            phoneBatch.set(doc(db, 'staffPhoneRoster', pKey), {
+              phoneKey: pKey,
+              phone: String(cnd.phone || '').trim(),
+              email: normalizeEmail(cnd.email),
+              staffId: cnd.id,
+              staffType: 'Conductor',
+              fullName: cnd.fullName || 'Conductor',
+              assignedBusNumber: normalizeBusNumber(cnd.assignedBusNumber || ''),
+              status: cnd.status || 'Active',
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            phoneCount += 1;
+          }
+        });
+
+        if (phoneCount > 0) {
+          await phoneBatch.commit();
+        }
+      }
+      return true;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'buses');
+    } finally {
+      seedPromise = null;
     }
-    return draft;
+  })();
+
+  return seedPromise;
+}
+
+/* ---------- 1. Firebase Auth Role Resolution (Admin & Staff) ---------- */
+async function ensureUserProfileDoc(user, role, staffExtras = null) {
+  if (!user?.uid) return;
+  const path = `users/${user.uid}`;
+  const ref = doc(db, 'users', user.uid);
+  try {
+    const existing = await getDoc(ref);
+    if (!existing.exists()) {
+      await setDoc(ref, {
+        uid: user.uid,
+        email: normalizeEmail(user.email),
+        displayName: user.displayName || user.email || 'Go Route User',
+        role: 'passenger',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else if (role === 'admin') {
+      const data = existing.data();
+      if (data.role !== 'admin') {
+        await updateDoc(ref, {
+          role: 'admin',
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } else if (staffExtras && existing.data()?.role === 'passenger') {
+      // Passengers cannot self-escalate role in /users; staff authorization is authoritative in /staffRoster.
+      await updateDoc(ref, {
+        displayName: user.displayName || existing.data().displayName,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    // Non-fatal if rules prevent passenger profile escalation
+    console.warn('User profile sync note:', error?.message || path);
+  }
+}
+
+export async function resolveAdminFromCurrentUser(user = auth.currentUser) {
+  if (!user?.uid) return null;
+  const email = user.email ? normalizeEmail(user.email) : '';
+  const phone = user.phoneNumber || '';
+  let isAdminUser = email ? isBootstrappedAdminEmail(email) : false;
+
+  if (!isAdminUser) {
+    const path = `admins/${user.uid}`;
+    try {
+      const adminDoc = await getDoc(doc(db, 'admins', user.uid));
+      if (adminDoc.exists()) {
+        const storedEmail = normalizeEmail(adminDoc.data()?.email);
+        isAdminUser = !email || storedEmail === email;
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, path);
+    }
+  }
+
+  if (!isAdminUser) {
+    return null;
+  }
+
+  if (email && isBootstrappedAdminEmail(email)) {
+    const adminRef = doc(db, 'admins', user.uid);
+    try {
+      const existingAdmin = await getDoc(adminRef);
+      if (!existingAdmin.exists()) {
+        await setDoc(adminRef, {
+          uid: user.uid,
+          email,
+          displayName: user.displayName || 'Fleet Administrator',
+          createdAt: serverTimestamp(),
+        });
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `admins/${user.uid}`);
+    }
+  }
+
+  if (email) {
+    await ensureUserProfileDoc(user, 'admin');
+  }
+
+  const label = user.displayName || (email ? email.split('@')[0].toUpperCase() : phone || 'ADMIN');
+  const session = {
+    adminId: label,
+    name: user.displayName || 'Fleet Administrator',
+    role: 'Admin',
+    email: email || phone,
+    uid: user.uid,
+    loginAt: new Date().toISOString(),
+  };
+  saveAdminSession(session);
+  return session;
+}
+
+function mapFirebaseAuthError(err) {
+  const code = err?.code || '';
+  const host = typeof window !== 'undefined' ? window.location.hostname : '';
+  if (code === 'auth/operation-not-allowed') {
+    return new Error(
+      'Email ID OTP (passwordless link) sign-in is not yet enabled in Firebase Authentication Console. Enable "Email link (passwordless sign-in)" under Authentication → Sign-in method → Email/Password, or use Password or Google sign-in.'
+    );
+  }
+  if (code === 'auth/unauthorized-domain' || code === 'auth/unauthorized-continue-uri' || code === 'auth/invalid-continue-uri') {
+    return new Error(
+      `Domain "${host || 'this URL'}" is not listed under Authorized domains in Firebase Authentication → Settings.`
+    );
+  }
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return new Error('Sign-in window was closed before completing authentication.');
+  }
+  if (code === 'auth/invalid-action-code' || code === 'auth/expired-action-code') {
+    return new Error('This email OTP link has expired or was already used. Please request a new one.');
+  }
+  if (code === 'auth/weak-password') {
+    return new Error('New password must be at least 6 characters long.');
+  }
+  if (code === 'auth/requires-recent-login') {
+    return new Error('Please verify your current password or sign in again before updating your password.');
+  }
+  if (
+    code === 'auth/invalid-credential' ||
+    code === 'auth/wrong-password' ||
+    code === 'auth/user-not-found'
+  ) {
+    return new Error('Invalid email ID or password. Please check your credentials and try again.');
+  }
+  if (code === 'auth/invalid-email') {
+    return new Error('Please enter a valid email address.');
+  }
+  if (code === 'auth/too-many-requests') {
+    return new Error('Too many failed attempts. Please wait a moment before trying again.');
+  }
+  if (code === 'auth/invalid-phone-number' || code === 'auth/missing-phone-number') {
+    return new Error('Enter a valid phone number with country code (e.g. +91 98401 11201).');
+  }
+  if (code === 'auth/invalid-verification-code') {
+    return new Error('Invalid OTP code. Check the 6-digit code and try again.');
+  }
+  if (code === 'auth/code-expired') {
+    return new Error('This OTP code has expired. Request a new OTP.');
+  }
+  if (code === 'auth/missing-verification-code') {
+    return new Error('Enter the 6-digit OTP code.');
+  }
+  if (code === 'auth/quota-exceeded') {
+    return new Error('SMS quota exceeded. Use a Firebase test phone number or try again later.');
+  }
+  return err instanceof Error ? err : new Error('Authentication failed. Please try again.');
+}
+
+async function completeAdminAuth(user) {
+  let session = null;
+  const accountLabel = user?.email || user?.phoneNumber || user?.uid || 'Unknown account';
+  try {
+    session = await resolveAdminFromCurrentUser(user);
+  } catch (err) {
+    clearAdminSession();
+    clearSession();
+    await signOutFirebase();
+    throw err;
+  }
+  if (!session) {
+    clearAdminSession();
+    clearSession();
+    await signOutFirebase();
+    throw Object.assign(
+      new Error(`Account "${accountLabel}" is not authorized as a Fleet Administrator.`),
+      { code: 'UNAUTHORIZED_ADMIN', email: accountLabel }
+    );
+  }
+  await seedInitialFirestoreIfNeeded();
+  await hydrateAdminState();
+  return session;
+}
+
+export async function signInAdminWithGoogle() {
+  let user;
+  try {
+    user = await signInWithGoogle();
+  } catch (err) {
+    throw mapFirebaseAuthError(err);
+  }
+  if (!user?.email || !user?.emailVerified) {
+    clearAdminSession();
+    clearSession();
+    await signOutFirebase();
+    throw new Error('A verified Google email address is required for administrator access.');
+  }
+  return completeAdminAuth(user);
+}
+
+export async function signInAdminWithApple() {
+  let user;
+  try {
+    user = await signInWithApple();
+  } catch (err) {
+    throw mapFirebaseAuthError(err);
+  }
+  if (!user?.email || !user?.emailVerified) {
+    clearAdminSession();
+    clearSession();
+    await signOutFirebase();
+    throw new Error('A verified Apple email address is required for administrator access.');
+  }
+  return completeAdminAuth(user);
+}
+
+export async function signInAdminWithEmailPassword(email, password) {
+  const cleanEmail = normalizeEmail(email);
+  if (!cleanEmail || !isValidEmail(cleanEmail) || !password) {
+    throw new Error('Valid administrator email ID and password are required.');
+  }
+  let user;
+  try {
+    user = await signInWithEmailPassword(cleanEmail, password);
+  } catch (err) {
+    throw mapFirebaseAuthError(err);
+  }
+  if (normalizeEmail(user?.email) !== cleanEmail) {
+    clearAdminSession();
+    clearSession();
+    await signOutFirebase();
+    throw new Error('Signed-in account email does not match the entered administrator email ID.');
+  }
+  return completeAdminAuth(user);
+}
+
+export async function logoutAdminSession() {
+  clearAdminSession();
+  clearSession();
+  await signOutFirebase();
+}
+
+export async function resolveStaffFromCurrentUser(user = auth.currentUser) {
+  if (!user?.email && !user?.phoneNumber) return null;
+  const email = user.email ? normalizeEmail(user.email) : '';
+  const phoneNumber = user.phoneNumber || '';
+
+  let roster = null;
+  if (email) {
+    const eKey = emailToKey(email);
+    try {
+      const rosterSnap = await getDoc(doc(db, 'staffRoster', eKey));
+      if (rosterSnap.exists()) {
+        roster = snapToObj(rosterSnap);
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, `staffRoster/${eKey}`);
+    }
+    if (roster && normalizeEmail(roster.email) !== email) {
+      roster = null;
+    }
+  } else if (phoneNumber) {
+    const pKey = phoneToKey(phoneNumber);
+    try {
+      const phoneSnap = await getDoc(doc(db, 'staffPhoneRoster', pKey));
+      if (phoneSnap.exists()) {
+        roster = snapToObj(phoneSnap);
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, `staffPhoneRoster/${pKey}`);
+    }
+  }
+
+  if (!roster) {
+    return null;
+  }
+
+  if (roster.status !== 'Active') {
+    throw Object.assign(
+      new Error('This staff account is currently inactive. Contact your fleet administrator.'),
+      { code: 'INACTIVE_STAFF', email: email || phoneNumber }
+    );
+  }
+
+  let phone = roster.phone || phoneNumber || '';
+  let resolvedEmail = roster.email || email || '';
+  let assignedBus = roster.assignedBusNumber || '';
+  const detailCollection = roster.staffType === 'Driver' ? 'drivers' : 'conductors';
+  try {
+    const detailSnap = await getDoc(doc(db, detailCollection, roster.staffId));
+    if (!detailSnap.exists()) {
+      return null;
+    }
+    const detailData = snapToObj(detailSnap);
+    if (email && normalizeEmail(detailData.email) !== email) {
+      return null;
+    }
+    if (detailData.status && detailData.status !== 'Active') {
+      throw Object.assign(
+        new Error('This staff account is currently inactive. Contact your fleet administrator.'),
+        { code: 'INACTIVE_STAFF', email: email || phoneNumber }
+      );
+    }
+    phone = detailData.phone || phone;
+    resolvedEmail = detailData.email || resolvedEmail;
+    if (detailData.assignedBusNumber !== undefined && detailData.assignedBusNumber !== '') {
+      assignedBus = detailData.assignedBusNumber;
+    }
+  } catch (error) {
+    if (error?.code === 'INACTIVE_STAFF') throw error;
+    handleFirestoreError(error, OperationType.GET, `${detailCollection}/${roster.staffId}`);
+  }
+
+  if (email) {
+    await ensureUserProfileDoc(user, 'staff', roster);
+  }
+
+  const session = {
+    staffId: roster.staffId,
+    name: roster.fullName || user.displayName || resolvedEmail || phoneNumber,
+    role: roster.staffType,
+    email: resolvedEmail,
+    phone,
+    assignedBusNumber: normalizeBusNumber(assignedBus),
+    uid: user.uid,
+    loginAt: new Date().toISOString(),
+  };
+  saveSession(session);
+  return session;
+}
+
+async function completeStaffAuth(user) {
+  let session = null;
+  const accountLabel = user?.email || user?.phoneNumber || user?.uid || 'Unknown account';
+  try {
+    session = await resolveStaffFromCurrentUser(user);
+  } catch (err) {
+    clearSession();
+    clearAdminSession();
+    await signOutFirebase();
+    throw err;
+  }
+  if (!session) {
+    clearSession();
+    clearAdminSession();
+    await signOutFirebase();
+    throw Object.assign(
+      new Error(
+        `Account "${accountLabel}" is not authorized as an active Driver or Conductor. Only registered staff accounts can sign in.`
+      ),
+      { code: 'UNAUTHORIZED_STAFF', email: accountLabel }
+    );
+  }
+  await hydrateStaffInbox();
+  return session;
+}
+
+export async function signInStaffWithGoogle() {
+  let user;
+  try {
+    user = await signInWithGoogle();
+  } catch (err) {
+    throw mapFirebaseAuthError(err);
+  }
+  if (!user?.email || !user?.emailVerified) {
+    clearSession();
+    clearAdminSession();
+    await signOutFirebase();
+    throw new Error('A verified Google email address is required for staff sign-in.');
+  }
+  return completeStaffAuth(user);
+}
+
+export async function signInStaffWithApple() {
+  let user;
+  try {
+    user = await signInWithApple();
+  } catch (err) {
+    throw mapFirebaseAuthError(err);
+  }
+  if (!user?.email || !user?.emailVerified) {
+    clearSession();
+    clearAdminSession();
+    await signOutFirebase();
+    throw new Error('A verified Apple email address is required for staff sign-in.');
+  }
+  return completeStaffAuth(user);
+}
+
+export async function signInStaffWithEmailPassword(email, password) {
+  const cleanEmail = normalizeEmail(email);
+  if (!cleanEmail || !isValidEmail(cleanEmail) || !password) {
+    throw new Error('Valid staff email ID and password are required.');
+  }
+  let user;
+  try {
+    user = await signInWithEmailPassword(cleanEmail, password);
+  } catch (err) {
+    throw mapFirebaseAuthError(err);
+  }
+  if (normalizeEmail(user?.email) !== cleanEmail) {
+    clearSession();
+    clearAdminSession();
+    await signOutFirebase();
+    throw new Error('Signed-in account email does not match the entered staff email ID.');
+  }
+  return completeStaffAuth(user);
+}
+
+export async function requestAuthEmailOtpLink(email, role = 'staff') {
+  const cleanEmail = normalizeEmail(email);
+  if (!cleanEmail || !isValidEmail(cleanEmail)) {
+    throw new Error('Please enter a valid email address to receive your OTP verification link.');
+  }
+  try {
+    return await sendEmailOtpSignInLink(cleanEmail, role);
+  } catch (err) {
+    throw mapFirebaseAuthError(err);
+  }
+}
+
+export async function completeAuthFromEmailOtpLink(email, preferredRole = 'staff') {
+  const cleanEmail = normalizeEmail(email);
+  if (!cleanEmail || !isValidEmail(cleanEmail)) {
+    throw new Error('Please enter the email address you used to request the OTP link.');
+  }
+  let user;
+  try {
+    user = await completeEmailOtpSignIn(cleanEmail);
+  } catch (err) {
+    throw mapFirebaseAuthError(err);
+  }
+  if (preferredRole === 'admin') {
+    const session = await completeAdminAuth(user);
+    return { role: 'admin', session };
+  }
+  const session = await completeStaffAuth(user);
+  return { role: 'staff', session };
+}
+
+export async function signInPassengerByTicket(ticketNumber) {
+  const key = normalizeTicketKey(ticketNumber);
+  if (!key || key.length < 3) {
+    throw new Error('Please enter a valid ticket or booking number.');
+  }
+
+  let matchedBusNumber = '';
+  let sourceType = 'govt';
+
+  if (APP_CONFIG.MODE === 'firebase' && navigator.onLine) {
+    try {
+      const lookupSnap = await getDoc(doc(db, 'ticketLookups', key));
+      if (lookupSnap.exists()) {
+        const data = snapToObj(lookupSnap);
+        if (data.active !== false && data.busNumber) {
+          matchedBusNumber = normalizeBusNumber(data.busNumber);
+          sourceType = data.sourceType || 'govt';
+        }
+      }
+      if (!matchedBusNumber) {
+        const fleetProbe = await getDocs(
+          query(collection(db, 'buses'), where('active', '==', true), limit(1))
+        );
+        if (fleetProbe.empty) {
+          const s = getState();
+          const govtMatch = (s.govtTicketFeed || []).find(
+            (t) => normalizeTicketKey(t.ticketId) === key
+          );
+          if (govtMatch) {
+            matchedBusNumber = normalizeBusNumber(govtMatch.busNumber);
+            sourceType = 'govt';
+          } else {
+            const privateMatch = (s.privateBookings || []).find(
+              (b) => normalizeTicketKey(b.referenceId) === key
+            );
+            if (privateMatch) {
+              matchedBusNumber = normalizeBusNumber(privateMatch.busNumber);
+              sourceType = 'private';
+            }
+          }
+        }
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, `ticketLookups/${key}`);
+    }
+  } else {
+    const s = getState();
+    const govtMatch = (s.govtTicketFeed || []).find(
+      (t) => normalizeTicketKey(t.ticketId) === key
+    );
+    if (govtMatch) {
+      matchedBusNumber = normalizeBusNumber(govtMatch.busNumber);
+      sourceType = 'govt';
+    } else {
+      const privateMatch = (s.privateBookings || []).find(
+        (b) => normalizeTicketKey(b.referenceId) === key
+      );
+      if (privateMatch) {
+        matchedBusNumber = normalizeBusNumber(privateMatch.busNumber);
+        sourceType = 'private';
+      }
+    }
+  }
+
+  if (!matchedBusNumber) {
+    throw new Error(
+      `Ticket or booking number "${key}" is invalid or not found. Please enter a valid ticket number.`
+    );
+  }
+
+  const bus = await lookupBus(matchedBusNumber);
+  const sNow = getState();
+  const savedLocalBooking =
+    getSavedBookings().find((b) => normalizeTicketKey(b.bookingId) === key) ||
+    (sNow.ticketBookings || []).find((b) => normalizeTicketKey(b.bookingId) === key) ||
+    null;
+  const govtLocal = (sNow.govtTicketFeed || []).find((t) => normalizeTicketKey(t.ticketId) === key);
+  const privLocal = (sNow.privateBookings || []).find((b) => normalizeTicketKey(b.referenceId) === key);
+
+  const passengerSession = savePassengerSession({
+    ticketNumber: key,
+    busNumber: bus.busNumber,
+    busDisplayCode: bus.displayCode || bus.busNumber,
+    busType: bus.type || 'Government',
+    origin: bus.origin,
+    destination: bus.destination,
+    departureTime: bus.departureTime || '',
+    passengerName:
+      savedLocalBooking?.passengerName || govtLocal?.passengerName || privLocal?.passengerName || '',
+    travelDate: savedLocalBooking?.travelDate || '',
+    boardingStop: savedLocalBooking?.boardingStop || '',
+    dropStop: savedLocalBooking?.dropStop || '',
+    seatNumbers: Array.isArray(savedLocalBooking?.seatNumbers) ? savedLocalBooking.seatNumbers : [],
+    farePerSeat: savedLocalBooking?.farePerSeat ?? null,
+    totalFare: savedLocalBooking?.totalFare ?? null,
+    sourceType,
   });
+
+  return { ticketNumber: key, bus, session: passengerSession };
+}
+
+export function logoutPassengerSession() {
+  clearPassengerSession();
+}
+
+export async function logoutStaffSession() {
+  clearSession();
+  clearAdminSession();
+  await signOutFirebase();
+}
+
+export async function updateStaffProfile(updates) {
+  const session = getSession();
+  if (!session) throw new Error('Not signed in.');
+  if (APP_CONFIG.MODE !== 'firebase') return session;
+
+  const fullName = String(updates.name || session.name).trim();
+  const phone = String(updates.phone || session.phone).trim();
+  if (!fullName || phone.length < 4) {
+    throw new Error('Full name and a valid contact number are required.');
+  }
+
+  if (session.role === 'Driver' || session.role === 'Conductor') {
+    const colName = session.role === 'Driver' ? 'drivers' : 'conductors';
+    const docPath = `${colName}/${session.staffId}`;
+    try {
+      await updateDoc(doc(db, colName, session.staffId), {
+        fullName,
+        phone,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, docPath);
+    }
+  }
+
+  const updated = {
+    ...session,
+    name: fullName,
+    phone,
+  };
+  saveSession(updated);
+  return updated;
+}
+
+export async function changeStaffPassword({ currentPassword, newPassword }) {
+  const session = getSession();
+  if (!session) throw new Error('Please sign in to the Staff Portal first.');
+  if (!currentPassword) {
+    throw new Error('Please enter your current password.');
+  }
+  if (!newPassword || String(newPassword).length < 6) {
+    throw new Error('New password must be at least 6 characters long.');
+  }
+  if (currentPassword === newPassword) {
+    throw new Error('New password must be different from your current password.');
+  }
+  try {
+    await changeCurrentUserPassword(currentPassword, newPassword);
+    await logActivityToFirestore(
+      `${session.role} ${session.name} (${session.staffId}) updated their account password`
+    );
+    return { updated: true };
+  } catch (err) {
+    throw mapFirebaseAuthError(err);
+  }
+}
+
+export async function requestStaffPasswordResetEmail() {
+  const session = getSession();
+  const targetEmail = session?.email || auth.currentUser?.email;
+  if (!targetEmail) {
+    throw new Error('No verified staff email address is associated with this account.');
+  }
+  try {
+    await sendCurrentUserPasswordReset(targetEmail);
+    return { email: targetEmail };
+  } catch (err) {
+    throw mapFirebaseAuthError(err);
+  }
+}
+
+/* ---------- 2. Hydration (Public / Staff / Admin) ---------- */
+export async function hydratePublicState() {
+  if (APP_CONFIG.MODE !== 'firebase') return getState();
+
+  try {
+    const [busesSnap, routesSnap] = await Promise.all([
+      getDocs(query(collection(db, 'buses'), where('active', '==', true))),
+      getDocs(query(collection(db, 'routes'), where('distanceKm', '>=', 0))),
+    ]);
+
+    const routes = routesSnap.docs.map(snapToObj);
+    const busesRaw = busesSnap.docs.map(snapToObj);
+
+    const locSnaps = await Promise.all(
+      busesRaw.map((b) => getDoc(doc(db, 'locations', normalizeBusNumber(b.busNumber))))
+    );
+    const locations = locSnaps.filter((s) => s.exists()).map(snapToObj);
+
+    const stateNow = getState();
+    const trackedIds = Array.from(
+      new Set(
+        (stateNow.extraTimeRequests || []).map((r) => r.requestId).filter(Boolean)
+      )
+    );
+    let trackedRequests = [];
+    if (trackedIds.length) {
+      const reqSnaps = await Promise.all(
+        trackedIds.slice(0, 20).map((id) => getDoc(doc(db, 'extraTimeRequests', id)))
+      );
+      trackedRequests = reqSnaps.filter((s) => s.exists()).map(snapToObj);
+    }
+
+    if (busesRaw.length > 0) {
+      const mergedBuses = mergeBusesWithLocationsAndRoutes(busesRaw, locations, routes);
+      setState((draft) => {
+        draft.buses = mergedBuses;
+        if (routes.length) draft.routes = routes;
+        if (trackedRequests.length) {
+          trackedRequests.forEach((rec) => {
+            draft.extraTimeRequests = upsertByKey(draft.extraTimeRequests, rec, 'requestId');
+          });
+        }
+        return draft;
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'buses');
+  }
   return getState();
 }
 
 export async function hydrateStaffInbox() {
-  if (!isApiMode()) return getState();
-  const data = await requestJson('/staff/inbox', { auth: 'staff' });
-  setState((draft) => {
-    if (Array.isArray(data.buses)) draft.buses = data.buses;
-    if (Array.isArray(data.routes)) draft.routes = data.routes;
-    if (Array.isArray(data.extraTimeRequests)) draft.extraTimeRequests = data.extraTimeRequests;
-    if (Array.isArray(data.emergencyReports)) draft.emergencyReports = data.emergencyReports;
-    if (Array.isArray(data.govtTicketFeed)) draft.govtTicketFeed = data.govtTicketFeed;
-    if (Array.isArray(data.privateBookings)) draft.privateBookings = data.privateBookings;
-    if (Array.isArray(data.activities)) draft.activities = data.activities;
-    return draft;
-  });
+  if (APP_CONFIG.MODE !== 'firebase') return getState();
+  if (!auth.currentUser) return getState();
+
+  try {
+    const [busesSnap, routesSnap, locsSnap, etSnap, emgSnap, tktSnap, bkgSnap, tbSnap, actSnap] =
+      await Promise.all([
+        getDocs(collection(db, 'buses')),
+        getDocs(collection(db, 'routes')),
+        getDocs(collection(db, 'locations')),
+        getDocs(query(collection(db, 'extraTimeRequests'), orderBy('submittedAt', 'desc'), limit(100))),
+        getDocs(query(collection(db, 'emergencyReports'), orderBy('submittedAt', 'desc'), limit(100))),
+        getDocs(query(collection(db, 'govtTicketFeed'), orderBy('issuedAt', 'desc'), limit(100))),
+        getDocs(query(collection(db, 'privateBookings'), orderBy('addedAt', 'desc'), limit(100))),
+        getDocs(query(collection(db, 'ticketBookings'), orderBy('bookedAt', 'desc'), limit(100))),
+        getDocs(query(collection(db, 'activities'), orderBy('time', 'desc'), limit(50))),
+      ]);
+
+    const routes = routesSnap.docs.map(snapToObj);
+    const locations = locsSnap.docs.map(snapToObj);
+    const buses = mergeBusesWithLocationsAndRoutes(
+      busesSnap.docs.map(snapToObj),
+      locations,
+      routes
+    );
+
+    const extraTimeRequests = etSnap.docs.map(snapToObj);
+    const govtTicketFeed = tktSnap.docs.map(snapToObj);
+    const privateBookings = bkgSnap.docs.map(snapToObj);
+    const ticketBookings = tbSnap.docs.map(snapToObj);
+
+    const govtKeys = new Set(
+      govtTicketFeed.map(
+        (t) => `${normalizeBusNumber(t.busNumber)}::${normalizeTicketKey(t.ticketId)}`
+      )
+    );
+    const privateKeys = new Set(
+      privateBookings.map(
+        (b) => `${normalizeBusNumber(b.busNumber)}::${normalizeTicketKey(b.referenceId)}`
+      )
+    );
+    const onlineKeys = new Set(
+      ticketBookings
+        .filter((b) => b.status === 'Confirmed')
+        .map((b) => `${normalizeBusNumber(b.busNumber)}::${normalizeTicketKey(b.bookingId)}`)
+    );
+
+    const reconcileUpdates = [];
+    const nowIso = new Date().toISOString();
+    const reconciledRequests = extraTimeRequests.map((req) => {
+      if (req.verificationStatus === 'Verified' || ['Approved', 'Declined'].includes(req.status)) {
+        return req;
+      }
+      const pairKey = `${normalizeBusNumber(req.busNumber)}::${normalizeTicketKey(req.passengerRef)}`;
+      let sourceLabel = '';
+      if (govtKeys.has(pairKey)) {
+        sourceLabel = 'Govt Ticket Machine Feed';
+      } else if (privateKeys.has(pairKey)) {
+        sourceLabel = 'Private Bus Passenger List';
+      } else if (onlineKeys.has(pairKey)) {
+        sourceLabel = 'Online Seat Booking';
+      }
+      if (!sourceLabel) return req;
+
+      const nextHistory = [
+        ...(Array.isArray(req.history) ? req.history.slice(-18) : []),
+        {
+          status: req.status,
+          time: nowIso,
+          note: `Automatically verified via ${sourceLabel}.`,
+        },
+      ];
+      reconcileUpdates.push(
+        updateDoc(doc(db, 'extraTimeRequests', req.requestId), {
+          verificationStatus: 'Verified',
+          verificationSource: sourceLabel,
+          history: nextHistory,
+          updatedAt: serverTimestamp(),
+        }).catch(() => null)
+      );
+      return {
+        ...req,
+        verificationStatus: 'Verified',
+        verificationSource: sourceLabel,
+        history: nextHistory,
+      };
+    });
+    if (reconcileUpdates.length) {
+      await Promise.all(reconcileUpdates);
+    }
+
+    setState((draft) => {
+      draft.buses = buses;
+      draft.routes = routes;
+      draft.extraTimeRequests = reconciledRequests;
+      draft.emergencyReports = emgSnap.docs.map(snapToObj);
+      draft.govtTicketFeed = govtTicketFeed;
+      draft.privateBookings = privateBookings;
+      draft.ticketBookings = ticketBookings;
+      draft.activities = actSnap.docs.map(snapToObj);
+      return draft;
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'staffInbox');
+  }
   return getState();
 }
 
 export async function hydrateAdminState() {
-  if (!isApiMode()) return getState();
-  const data = await requestJson('/admin/state', { auth: 'admin' });
-  setState((draft) => {
-    if (Array.isArray(data.buses)) draft.buses = data.buses;
-    if (Array.isArray(data.drivers)) draft.drivers = data.drivers;
-    if (Array.isArray(data.conductors)) draft.conductors = data.conductors;
-    if (Array.isArray(data.routes)) draft.routes = data.routes;
-    if (Array.isArray(data.assignments)) draft.assignments = data.assignments;
-    if (Array.isArray(data.activities)) draft.activities = data.activities;
-    if (Array.isArray(data.contactMessages)) draft.contactMessages = data.contactMessages;
-    if (Array.isArray(data.extraTimeRequests)) draft.extraTimeRequests = data.extraTimeRequests;
-    if (Array.isArray(data.emergencyReports)) draft.emergencyReports = data.emergencyReports;
-    if (Array.isArray(data.locationRecords)) draft.locationRecords = data.locationRecords;
-    return draft;
-  });
+  if (APP_CONFIG.MODE !== 'firebase') return getState();
+  if (!auth.currentUser) return getState();
+
+  try {
+    const [
+      busesSnap,
+      driversSnap,
+      conductorsSnap,
+      routesSnap,
+      locsSnap,
+      assignmentsSnap,
+      activitiesSnap,
+      messagesSnap,
+      etSnap,
+      emgSnap,
+      locRecsSnap,
+      tbSnap,
+    ] = await Promise.all([
+      getDocs(collection(db, 'buses')),
+      getDocs(collection(db, 'drivers')),
+      getDocs(collection(db, 'conductors')),
+      getDocs(collection(db, 'routes')),
+      getDocs(collection(db, 'locations')),
+      getDocs(collection(db, 'assignments')),
+      getDocs(query(collection(db, 'activities'), orderBy('time', 'desc'), limit(50))),
+      getDocs(query(collection(db, 'contactMessages'), orderBy('submittedAt', 'desc'), limit(100))),
+      getDocs(query(collection(db, 'extraTimeRequests'), orderBy('submittedAt', 'desc'), limit(100))),
+      getDocs(query(collection(db, 'emergencyReports'), orderBy('submittedAt', 'desc'), limit(100))),
+      getDocs(query(collection(db, 'locationRecords'), orderBy('recordedAt', 'desc'), limit(50))),
+      getDocs(query(collection(db, 'ticketBookings'), orderBy('bookedAt', 'desc'), limit(100))),
+    ]);
+
+    const routes = routesSnap.docs.map(snapToObj);
+    const locations = locsSnap.docs.map(snapToObj);
+    const buses = mergeBusesWithLocationsAndRoutes(
+      busesSnap.docs.map(snapToObj),
+      locations,
+      routes
+    );
+
+    setState((draft) => {
+      draft.buses = buses;
+      draft.drivers = driversSnap.docs.map(snapToObj);
+      draft.conductors = conductorsSnap.docs.map(snapToObj);
+      draft.routes = routes;
+      draft.assignments = assignmentsSnap.docs.map(snapToObj);
+      draft.activities = activitiesSnap.docs.map(snapToObj);
+      draft.contactMessages = messagesSnap.docs.map(snapToObj);
+      draft.extraTimeRequests = etSnap.docs.map(snapToObj);
+      draft.emergencyReports = emgSnap.docs.map(snapToObj);
+      draft.locationRecords = locRecsSnap.docs.map(snapToObj);
+      draft.ticketBookings = tbSnap.docs.map(snapToObj);
+      return draft;
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'adminState');
+  }
   return getState();
 }
 
-/* ---------- 1. Bus Lookup & Details ---------- */
+/* ---------- 3. Bus Lookup & Details ---------- */
 export async function lookupBus(busNumber) {
   const code = normalizeBusNumber(busNumber);
   if (!code) {
     throw new Error('Please enter a valid bus number.');
   }
-  if (isApiMode()) {
-    const bus = await requestJson(`/buses/${encodeURIComponent(code)}`, { auth: 'none' });
-    setState((draft) => {
-      draft.buses = upsertByKey(draft.buses, bus, 'busNumber');
-      if (bus.route) {
-        draft.routes = upsertByKey(draft.routes, bus.route, 'id');
+
+  if (APP_CONFIG.MODE === 'firebase') {
+    let busData = null;
+    try {
+      const busSnap = await getDoc(doc(db, 'buses', code));
+      if (busSnap.exists()) {
+        busData = snapToObj(busSnap);
       }
-      return draft;
-    });
-    return bus;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, `buses/${code}`);
+    }
+
+    if (busData) {
+      const [locSnap, routeSnap] = await Promise.all([
+        getDoc(doc(db, 'locations', code)).catch((error) => {
+          handleFirestoreError(error, OperationType.GET, `locations/${code}`);
+          return null;
+        }),
+        busData.routeId
+          ? getDoc(doc(db, 'routes', busData.routeId)).catch((error) => {
+              handleFirestoreError(error, OperationType.GET, `routes/${busData.routeId}`);
+              return null;
+            })
+          : Promise.resolve(null),
+      ]);
+
+      const loc = locSnap && locSnap.exists() ? snapToObj(locSnap) : null;
+      const route = routeSnap && routeSnap.exists() ? snapToObj(routeSnap) : null;
+      const [merged] = mergeBusesWithLocationsAndRoutes(
+        [busData],
+        loc ? [loc] : [],
+        route ? [route] : []
+      );
+
+      setState((draft) => {
+        draft.buses = upsertByKey(draft.buses, merged, 'busNumber');
+        if (route) draft.routes = upsertByKey(draft.routes, route, 'id');
+        return draft;
+      });
+      return merged;
+    }
+
+    // Fallback to preloaded local buses if Firestore fleet has not yet been seeded by an Admin
+    const localMatch = getBusDetailsSync(code);
+    if (localMatch) return localMatch;
+
+    throw new Error(
+      `No bus found matching "${code}". Please check the bus number printed on the boarding pass or vehicle.`
+    );
   }
-  await delay(300);
+
   const s = getState();
   const bus = s.buses.find(
     (b) => normalizeBusNumber(b.busNumber) === code || normalizeBusNumber(b.displayCode) === code
@@ -243,1164 +1484,1415 @@ export async function lookupBus(busNumber) {
 export function getBusDetailsSync(busNumber) {
   const code = normalizeBusNumber(busNumber);
   const s = getState();
-  const bus = s.buses.find(
+  const bus = (s.buses || []).find(
     (b) => normalizeBusNumber(b.busNumber) === code || normalizeBusNumber(b.displayCode) === code
   );
   return bus ? enrichBus(bus, s) : null;
 }
 
 function enrichBus(bus, s) {
-  const route = bus.route || s.routes.find((r) => r.id === bus.routeId) || null;
-  const driver = bus.driver || s.drivers?.find((d) => d.id === bus.driverId) || null;
-  const conductor = bus.conductor || s.conductors?.find((c) => c.id === bus.conductorId) || null;
+  const route = bus.route || (s.routes || []).find((r) => r.id === bus.routeId) || null;
+  const driverMatch = (s.drivers || []).find((d) => d.id === bus.driverId) || null;
+  const driver =
+    bus.driver ||
+    (bus.driverSummary
+      ? {
+          id: bus.driverSummary.id,
+          fullName: bus.driverSummary.fullName,
+          phone: bus.driverSummary.maskedPhone,
+          licenceStatus: bus.driverSummary.licenceStatus,
+          photoUrl: bus.driverSummary.photoUrl || driverMatch?.photoUrl || '',
+        }
+      : driverMatch);
+  const condMatch = (s.conductors || []).find((c) => c.id === bus.conductorId) || null;
+  const conductor =
+    bus.conductor ||
+    (bus.conductorSummary
+      ? {
+          id: bus.conductorSummary.id,
+          fullName: bus.conductorSummary.fullName,
+          phone: bus.conductorSummary.maskedPhone,
+          verificationStatus: bus.conductorSummary.verificationStatus,
+          photoUrl: bus.conductorSummary.photoUrl || condMatch?.photoUrl || '',
+        }
+      : condMatch);
   return { ...bus, route, driver, conductor };
 }
 
-/* ---------- 2. Route Details ---------- */
+/* ---------- 4. Route Details ---------- */
 export async function fetchRouteDetails(routeId) {
-  if (isApiMode()) {
-    const route = await requestJson(`/routes/${encodeURIComponent(routeId)}`, { auth: 'none' });
-    setState((draft) => {
-      draft.routes = upsertByKey(draft.routes, route, 'id');
-      return draft;
-    });
-    return route;
+  if (APP_CONFIG.MODE === 'firebase' && routeId) {
+    try {
+      const snap = await getDoc(doc(db, 'routes', routeId));
+      if (snap.exists()) {
+        const route = snapToObj(snap);
+        setState((draft) => {
+          draft.routes = upsertByKey(draft.routes, route, 'id');
+          return draft;
+        });
+        return route;
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, `routes/${routeId}`);
+    }
   }
-  await delay(180);
   return getState().routes.find((r) => r.id === routeId) || null;
 }
 
-/* ---------- 3. Live Location Refresh & Staff GPS Geolocation ---------- */
+/* ---------- 5. Live Location Refresh & Staff GPS Transmission ---------- */
 export async function refreshLiveLocation(busNumber) {
   const code = normalizeBusNumber(busNumber);
-  if (isApiMode()) {
-    const loc = await requestJson(`/buses/${encodeURIComponent(code)}/location`, { auth: 'none' });
-    setState((draft) => {
-      const bus = draft.buses.find((b) => normalizeBusNumber(b.busNumber) === code);
-      if (bus) bus.location = loc;
-      return draft;
-    });
-    return loc;
-  }
-  await delay(650);
-  let updated = null;
-  setState((draft) => {
-    const bus = draft.buses.find((b) => normalizeBusNumber(b.busNumber) === code);
-    if (!bus) return draft;
-    if (bus.location.status === 'live') {
-      bus.location.lastUpdated = new Date().toISOString();
+  if (APP_CONFIG.MODE === 'firebase') {
+    try {
+      const snap = await getDoc(doc(db, 'locations', code));
+      if (snap.exists()) {
+        const loc = snapToObj(snap);
+        setState((draft) => {
+          const bus = draft.buses.find((b) => normalizeBusNumber(b.busNumber) === code);
+          if (bus) bus.location = loc;
+          return draft;
+        });
+        return loc;
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, `locations/${code}`);
     }
-    updated = structuredClone(bus.location);
-    return draft;
-  });
-  return updated;
+  }
+  const bus = getBusDetailsSync(code);
+  return bus?.location || null;
 }
 
-export async function pushStaffLiveLocation(busNumber, { lat, lng, accuracy = null, currentLabel = '' }) {
+export async function pushStaffLiveLocation(
+  busNumber,
+  { lat, lng, accuracy = null, currentLabel = '' }
+) {
   const code = normalizeBusNumber(busNumber);
   if (!code) throw new Error('Assigned bus number is required to transmit GPS.');
-  if (isApiMode()) {
-    const loc = await requestJson(`/buses/${encodeURIComponent(code)}/location`, {
-      method: 'POST',
-      auth: 'staff',
-      body: JSON.stringify({ lat, lng, accuracy, currentLabel }),
-    });
-    setState((draft) => {
-      const bus = draft.buses.find((b) => normalizeBusNumber(b.busNumber) === code);
-      if (bus) bus.location = loc;
-      return draft;
-    });
-    syncBusLocationToFirestore(code, loc);
-    return loc;
-  }
+  if (!auth.currentUser?.uid) throw new Error('Please sign in with Google to transmit GPS.');
+
   const now = new Date().toISOString();
-  const loc = {
+  const label = currentLabel || 'Live GPS signal active';
+  const locPayload = {
+    busNumber: code,
     status: 'live',
-    lat,
-    lng,
-    accuracy,
-    currentLabel: currentLabel || `Live GPS (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
+    lat: Number(lat),
+    lng: Number(lng),
+    currentLabel: label,
+    lastUpdated: now,
+    updatedByUid: auth.currentUser.uid,
+    updatedAt: serverTimestamp(),
+  };
+  if (typeof accuracy === 'number' && !Number.isNaN(accuracy)) {
+    locPayload.accuracy = Math.min(50000, Math.max(0, Math.round(accuracy)));
+  }
+
+  if (APP_CONFIG.MODE === 'firebase') {
+    const locRef = doc(db, 'locations', code);
+    const recId = generateId('LOC');
+    const session = getSession();
+    try {
+      const existingLoc = await getDoc(locRef);
+      if (existingLoc.exists()) {
+        await updateDoc(locRef, locPayload);
+      } else {
+        await setDoc(locRef, locPayload);
+      }
+
+      const recPayload = {
+        id: recId,
+        busNumber: code,
+        lat: Number(lat),
+        lng: Number(lng),
+        currentLabel: label,
+        recordedByUid: auth.currentUser.uid,
+        recordedByName: session?.name || auth.currentUser.displayName || 'Bus Staff',
+        recordedAt: serverTimestamp(),
+      };
+      if (locPayload.accuracy !== undefined) {
+        recPayload.accuracy = locPayload.accuracy;
+      }
+      await setDoc(doc(db, 'locationRecords', recId), recPayload);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `locations/${code}`);
+    }
+  }
+
+  const clientLoc = {
+    busNumber: code,
+    status: 'live',
+    lat: Number(lat),
+    lng: Number(lng),
+    accuracy: locPayload.accuracy ?? null,
+    currentLabel: label,
     lastUpdated: now,
     nextStopDistanceKm: null,
     nextStopEtaMin: null,
   };
   setState((draft) => {
     const bus = draft.buses.find((b) => normalizeBusNumber(b.busNumber) === code);
-    if (bus) bus.location = loc;
+    if (bus) bus.location = clientLoc;
     return draft;
   });
-  return loc;
+  return clientLoc;
 }
 
-/* ---------- 4. Passenger Verification ---------- */
-export async function verifyPassengerReference(busNumber, passengerRef) {
+/* ---------- 6. Extra-Time Requests ---------- */
+function buildTicketInfoSnapshot(busNumber, passengerRef, passengerName = '') {
+  const cleanRef = normalizeTicketKey(passengerRef);
+  if (!cleanRef) return null;
+
   const code = normalizeBusNumber(busNumber);
-  const ref = String(passengerRef || '').trim().toUpperCase();
-  if (isApiMode()) {
-    return requestJson('/verify/passenger', {
-      method: 'POST',
-      auth: 'none',
-      body: JSON.stringify({ bus_number: code, passenger_ref: ref }),
-    });
-  }
+  const session = getPassengerSession();
   const s = getState();
-  const bus = s.buses.find((b) => normalizeBusNumber(b.busNumber) === code);
-  if (!bus || !ref) {
-    return { status: 'Pending', source: 'Awaiting backend verification' };
-  }
-  if (bus.type === 'Private') {
-    const match = s.privateBookings.find(
-      (b) => normalizeBusNumber(b.busNumber) === code && b.referenceId.toUpperCase() === ref
-    );
-    return match
-      ? { status: 'Verified', source: 'Private booking list (demo record)' }
-      : { status: 'Not Verified', source: 'Not found in demo booking list' };
-  }
-  const ticketMatch = s.govtTicketFeed.find(
-    (t) => normalizeBusNumber(t.busNumber) === code && t.ticketId.toUpperCase() === ref
+  const bus = getBusDetailsSync(code);
+
+  const savedMatch =
+    getSavedBookings().find((b) => normalizeTicketKey(b.bookingId) === cleanRef) ||
+    (s.ticketBookings || []).find((b) => normalizeTicketKey(b.bookingId) === cleanRef) ||
+    null;
+  const govtMatch = (s.govtTicketFeed || []).find((t) => normalizeTicketKey(t.ticketId) === cleanRef);
+  const privMatch = (s.privateBookings || []).find(
+    (b) => normalizeTicketKey(b.referenceId) === cleanRef
   );
-  return ticketMatch
-    ? { status: 'Verified', source: 'Conductor ticket machine (demo record)' }
-    : { status: 'Pending', source: 'Awaiting ticket machine sync (demo mode)' };
+
+  const sessionMatchesRef =
+    session &&
+    normalizeTicketKey(session.ticketNumber) === cleanRef &&
+    (!session.busNumber || normalizeBusNumber(session.busNumber) === code);
+
+  const resolvedSourceType =
+    savedMatch
+      ? 'online'
+      : govtMatch
+        ? 'govt'
+        : privMatch
+          ? 'private'
+          : sessionMatchesRef
+            ? session.sourceType || 'ticket'
+            : cleanRef.startsWith('BKG-')
+              ? 'private'
+              : cleanRef.startsWith('TKT-')
+                ? 'govt'
+                : 'ticket';
+
+  const sourceLabel =
+    resolvedSourceType === 'online'
+      ? 'Online Seat Booking'
+      : resolvedSourceType === 'private'
+        ? 'Private Passenger List'
+        : resolvedSourceType === 'govt'
+          ? 'Conductor Ticket Machine'
+          : 'Ticket Reference';
+
+  const seatArr = savedMatch?.seatNumbers?.length
+    ? savedMatch.seatNumbers
+    : sessionMatchesRef && session.seatNumbers?.length
+      ? session.seatNumbers
+      : [];
+
+  const routeStr = bus
+    ? `${bus.origin} -> ${bus.destination}`
+    : sessionMatchesRef && session.origin && session.destination
+      ? `${session.origin} -> ${session.destination}`
+      : '';
+
+  const snapshot = {
+    ticketNumber: cleanRef,
+    sourceType: String(resolvedSourceType).slice(0, 24),
+    sourceLabel: String(sourceLabel).slice(0, 64),
+    busNumber: code,
+    busDisplayCode: String(bus?.displayCode || session?.busDisplayCode || code).slice(0, 40),
+    busType: String(bus?.type || session?.busType || '').slice(0, 24),
+    routeSummary: String(routeStr).slice(0, 160),
+    departureTime: String(bus?.departureTime || session?.departureTime || '').slice(0, 24),
+    travelDate: String(savedMatch?.travelDate || (sessionMatchesRef ? session.travelDate : '') || '').slice(0, 24),
+    boardingStop: String(savedMatch?.boardingStop || (sessionMatchesRef ? session.boardingStop : '') || '').slice(0, 120),
+    dropStop: String(savedMatch?.dropStop || (sessionMatchesRef ? session.dropStop : '') || '').slice(0, 120),
+    seatNumbers: String(seatArr.join(', ')).slice(0, 40),
+    ticketHolderName: String(
+      savedMatch?.passengerName ||
+        govtMatch?.passengerName ||
+        privMatch?.passengerName ||
+        (sessionMatchesRef ? session.passengerName : '') ||
+        passengerName ||
+        ''
+    ).slice(0, 120),
+  };
+
+  if (savedMatch?.totalFare != null) {
+    snapshot.totalFare = String(savedMatch.totalFare);
+  } else if (sessionMatchesRef && session.totalFare != null) {
+    snapshot.totalFare = String(session.totalFare);
+  }
+
+  return snapshot;
 }
 
-/* ---------- 5. Extra-Time Requests ---------- */
 export async function submitExtraTimeRequest(payload) {
   const deviceId = getOrCreateDeviceId();
-  if (isApiMode()) {
-    const record = await requestJson('/requests/extra-time', {
-      method: 'POST',
-      auth: 'none',
-      body: JSON.stringify({ ...payload, device_id: deviceId }),
-    });
-    setState((draft) => {
-      draft.extraTimeRequests = upsertByKey(draft.extraTimeRequests, record, 'requestId');
-      return draft;
-    });
-    addTrackedRequestId(record.requestId);
-    syncExtraTimeRequestToFirestore(record);
-    return record;
-  }
-  await delay(550);
   const busNumber = normalizeBusNumber(payload.busNumber);
-  const passengerRef = String(payload.passengerRef || '').trim().toUpperCase();
-  const verification = await verifyPassengerReference(busNumber, passengerRef);
+  const activeTicketSession = getPassengerSession();
+  const fallbackRef =
+    activeTicketSession && normalizeBusNumber(activeTicketSession.busNumber) === busNumber
+      ? activeTicketSession.ticketNumber
+      : '';
+  const passengerRef = normalizeTicketKey(payload.passengerRef || fallbackRef);
+  if (passengerRef.length < 4) {
+    throw new Error('A valid ticket / booking reference number is required.');
+  }
+  const passengerName = String(payload.passengerName || '').trim();
+  const reason = String(payload.reason || '').trim();
+  const minutesRequested = Math.min(30, Math.max(1, Number(payload.minutesRequested) || 5));
   const requestId = generateId('REQ');
   const now = new Date().toISOString();
+  const ticketInfo = buildTicketInfoSnapshot(busNumber, passengerRef, passengerName);
 
   const record = {
     requestId,
     deviceId,
+    ownerUid: auth.currentUser?.uid || null,
     passengerRef,
-    passengerName: String(payload.passengerName || '').trim(),
+    passengerName,
     busNumber,
     tripCode: payload.tripCode || 'Scheduled Trip',
-    reason: String(payload.reason || '').trim(),
-    minutesRequested: Number(payload.minutesRequested) || 5,
+    reason,
+    minutesRequested,
     status: 'Pending',
-    verificationStatus: verification.status,
-    verificationSource: verification.source,
+    verificationStatus: 'Pending',
+    verificationSource: 'Awaiting staff verification',
+    ticketInfo,
     submittedAt: now,
     decidedAt: null,
     decidedBy: null,
+    decidedByUid: null,
     staffNote: '',
     history: [{ status: 'Pending', time: now, note: 'Request submitted by passenger.' }],
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
   };
 
+  if (APP_CONFIG.MODE === 'firebase') {
+    const path = `extraTimeRequests/${requestId}`;
+    try {
+      await setDoc(doc(db, 'extraTimeRequests', requestId), record);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  }
+
+  const clientRecord = {
+    ...record,
+    createdAt: now,
+    updatedAt: now,
+  };
   setState((draft) => {
-    draft.extraTimeRequests.unshift(record);
+    draft.extraTimeRequests = upsertByKey(draft.extraTimeRequests, clientRecord, 'requestId');
     return draft;
   });
   addTrackedRequestId(requestId);
-  addActivity(`New extra-time request ${requestId} submitted for ${busNumber}`);
-  return record;
+  return clientRecord;
 }
 
 export async function fetchRequestStatus(requestId) {
-  if (isApiMode()) {
-    const record = await requestJson(`/requests/${encodeURIComponent(requestId)}`, { auth: 'none' });
-    if (record?.requestId) {
-      setState((draft) => {
-        draft.extraTimeRequests = upsertByKey(draft.extraTimeRequests, record, 'requestId');
-        return draft;
-      });
+  const id = String(requestId || '').trim().toUpperCase();
+  if (!id) return null;
+  if (APP_CONFIG.MODE === 'firebase') {
+    try {
+      const snap = await getDoc(doc(db, 'extraTimeRequests', id));
+      if (snap.exists()) {
+        const record = snapToObj(snap);
+        setState((draft) => {
+          draft.extraTimeRequests = upsertByKey(draft.extraTimeRequests, record, 'requestId');
+          return draft;
+        });
+        return record;
+      }
+      return null;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, `extraTimeRequests/${id}`);
     }
-    return record;
   }
-  await delay(150);
   const s = getState();
-  return s.extraTimeRequests.find((r) => r.requestId === requestId) || null;
+  return s.extraTimeRequests.find((r) => r.requestId === id) || null;
 }
 
 export async function updateExtraTimeStatus(requestId, status, staffNote = '') {
-  if (isApiMode()) {
-    const updated = await requestJson(`/requests/extra-time/${encodeURIComponent(requestId)}/status`, {
-      method: 'PATCH',
-      auth: 'staff',
-      body: JSON.stringify({ status, staff_note: staffNote }),
-    });
-    setState((draft) => {
-      draft.extraTimeRequests = upsertByKey(draft.extraTimeRequests, updated, 'requestId');
-      return draft;
-    });
-    syncExtraTimeRequestToFirestore(updated);
-    return updated;
-  }
-  await delay(320);
+  if (!auth.currentUser?.uid) throw new Error('Staff authentication required.');
   const session = getSession();
   const actor = session ? `${session.name} (${session.staffId})` : 'Bus Staff';
   const now = new Date().toISOString();
-  let updated = null;
+  const cleanNote = String(staffNote || '').trim();
 
-  setState((draft) => {
-    const req = draft.extraTimeRequests.find((r) => r.requestId === requestId);
-    if (!req) return draft;
-    req.status = status;
-    req.decidedAt = now;
-    req.decidedBy = actor;
-    req.staffNote = staffNote.trim();
-    req.history = req.history || [];
-    req.history.push({
-      status,
-      time: now,
-      note: staffNote.trim() || `Marked ${status} by ${actor}.`,
-    });
-    updated = structuredClone(req);
-    return draft;
-  });
-
-  if (updated) {
-    addActivity(`${actor} marked extra-time request ${requestId} as ${status}`);
+  if (APP_CONFIG.MODE === 'firebase') {
+    const ref = doc(db, 'extraTimeRequests', requestId);
+    const path = `extraTimeRequests/${requestId}`;
+    try {
+      const snap = await getDoc(ref);
+      if (!snap.exists()) throw new Error('Extra-time request not found.');
+      const current = snapToObj(snap);
+      const nextHistory = [
+        ...(Array.isArray(current.history) ? current.history.slice(-18) : []),
+        {
+          status,
+          time: now,
+          note: cleanNote || `Marked ${status} by ${actor}.`,
+        },
+      ];
+      await updateDoc(ref, {
+        status,
+        decidedAt: now,
+        decidedBy: actor,
+        decidedByUid: auth.currentUser.uid,
+        staffNote: cleanNote,
+        history: nextHistory,
+        updatedAt: serverTimestamp(),
+      });
+      const updated = {
+        ...current,
+        status,
+        decidedAt: now,
+        decidedBy: actor,
+        decidedByUid: auth.currentUser.uid,
+        staffNote: cleanNote,
+        history: nextHistory,
+      };
+      setState((draft) => {
+        draft.extraTimeRequests = upsertByKey(draft.extraTimeRequests, updated, 'requestId');
+        return draft;
+      });
+      await logActivityToFirestore(`${actor} marked extra-time request ${requestId} as ${status}`);
+      return updated;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
   }
-  return updated;
+  return null;
 }
 
-/* ---------- 6. Emergency Reports ---------- */
+/* ---------- 7. Emergency Reports ---------- */
 export async function submitEmergencyReport(payload) {
   const deviceId = getOrCreateDeviceId();
-  if (isApiMode()) {
-    const record = await requestJson('/emergencies', {
-      method: 'POST',
-      auth: 'none',
-      body: JSON.stringify({ ...payload, device_id: deviceId }),
-    });
-    setState((draft) => {
-      draft.emergencyReports = upsertByKey(draft.emergencyReports, record, 'requestId');
-      return draft;
-    });
-    syncEmergencyReportToFirestore(record);
-    return record;
-  }
-  await delay(500);
   const requestId = generateId('EMG');
   const now = new Date().toISOString();
+  const busNumber = normalizeBusNumber(payload.busNumber);
+  const activeTicketSession = getPassengerSession();
+  const fallbackRef =
+    activeTicketSession && normalizeBusNumber(activeTicketSession.busNumber) === busNumber
+      ? activeTicketSession.ticketNumber
+      : '';
+  const passengerRef = normalizeTicketKey(payload.passengerRef || fallbackRef);
+  if (passengerRef.length < 4) {
+    throw new Error('A valid ticket / booking reference number is required.');
+  }
+  const passengerName = String(payload.passengerName || '').trim();
+  const ticketInfo = buildTicketInfoSnapshot(busNumber, passengerRef, passengerName);
+
   const record = {
     requestId,
     deviceId,
-    busNumber: normalizeBusNumber(payload.busNumber),
-    category: payload.category,
+    ownerUid: auth.currentUser?.uid || null,
+    busNumber,
+    category: String(payload.category || '').trim(),
     description: String(payload.description || '').trim(),
-    passengerRef: String(payload.passengerRef || '').trim().toUpperCase(),
-    passengerName: String(payload.passengerName || '').trim(),
+    passengerRef,
+    passengerName,
+    ticketInfo,
     status: 'Pending',
     submittedAt: now,
     handledAt: null,
     handledBy: null,
+    handledByUid: null,
     staffNote: '',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
   };
+
+  if (APP_CONFIG.MODE === 'firebase') {
+    const path = `emergencyReports/${requestId}`;
+    try {
+      await setDoc(doc(db, 'emergencyReports', requestId), record);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  }
+
+  const clientRecord = { ...record, createdAt: now, updatedAt: now };
   setState((draft) => {
-    draft.emergencyReports.unshift(record);
+    draft.emergencyReports = upsertByKey(draft.emergencyReports, clientRecord, 'requestId');
     return draft;
   });
-  addActivity(`Emergency report ${requestId} submitted on ${record.busNumber}`);
-  return record;
+  return clientRecord;
 }
 
 export async function updateEmergencyStatus(requestId, status, staffNote = '') {
-  if (isApiMode()) {
-    const updated = await requestJson(`/emergencies/${encodeURIComponent(requestId)}/status`, {
-      method: 'PATCH',
-      auth: 'staff',
-      body: JSON.stringify({ status, staff_note: staffNote }),
-    });
-    setState((draft) => {
-      draft.emergencyReports = upsertByKey(draft.emergencyReports, updated, 'requestId');
-      return draft;
-    });
-    syncEmergencyReportToFirestore(updated);
-    return updated;
-  }
-  await delay(300);
+  if (!auth.currentUser?.uid) throw new Error('Staff authentication required.');
   const session = getSession();
   const actor = session ? `${session.name} (${session.staffId})` : 'Bus Staff';
   const now = new Date().toISOString();
-  let updated = null;
-  setState((draft) => {
-    const item = draft.emergencyReports.find((r) => r.requestId === requestId);
-    if (!item) return draft;
-    item.status = status;
-    item.handledAt = now;
-    item.handledBy = actor;
-    if (staffNote) item.staffNote = staffNote.trim();
-    updated = structuredClone(item);
-    return draft;
-  });
-  if (updated) {
-    addActivity(`${actor} marked emergency report ${requestId} as ${status}`);
+  const cleanNote = String(staffNote || '').trim();
+
+  if (APP_CONFIG.MODE === 'firebase') {
+    const ref = doc(db, 'emergencyReports', requestId);
+    const path = `emergencyReports/${requestId}`;
+    try {
+      const snap = await getDoc(ref);
+      if (!snap.exists()) throw new Error('Emergency report not found.');
+      const current = snapToObj(snap);
+      const patch = {
+        status,
+        handledAt: now,
+        handledBy: actor,
+        handledByUid: auth.currentUser.uid,
+        updatedAt: serverTimestamp(),
+      };
+      if (cleanNote) patch.staffNote = cleanNote;
+      await updateDoc(ref, patch);
+
+      const updated = {
+        ...current,
+        status,
+        handledAt: now,
+        handledBy: actor,
+        handledByUid: auth.currentUser.uid,
+        staffNote: cleanNote || current.staffNote || '',
+      };
+      setState((draft) => {
+        draft.emergencyReports = upsertByKey(draft.emergencyReports, updated, 'requestId');
+        return draft;
+      });
+      await logActivityToFirestore(`${actor} marked emergency report ${requestId} as ${status}`);
+      return updated;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
   }
-  return updated;
+  return null;
 }
 
-/* ---------- 7. Contact Form & Admin Contact Message Management ---------- */
+/* ---------- 8. Contact Messages ---------- */
 export async function submitContactMessage(payload) {
-  if (isApiMode()) {
-    const entry = await requestJson('/contact', {
-      method: 'POST',
-      auth: 'none',
-      body: JSON.stringify(payload),
-    });
-    setState((draft) => {
-      draft.contactMessages = upsertByKey(draft.contactMessages, entry, 'id');
-      return draft;
-    });
-    return entry;
-  }
-  await delay(350);
+  const id = generateId('MSG');
+  const now = new Date().toISOString();
   const entry = {
-    id: generateId('MSG'),
-    ...payload,
+    id,
+    name: String(payload.name || '').trim(),
+    email: String(payload.email || '').trim(),
+    topic: String(payload.topic || 'General Feedback').trim(),
+    message: String(payload.message || '').trim(),
     status: 'Unread',
-    submittedAt: new Date().toISOString(),
+    submittedAt: now,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
   };
+
+  if (APP_CONFIG.MODE === 'firebase') {
+    const path = `contactMessages/${id}`;
+    try {
+      await setDoc(doc(db, 'contactMessages', id), entry);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  }
+
+  const clientEntry = { ...entry, createdAt: now, updatedAt: now };
   setState((draft) => {
-    draft.contactMessages = draft.contactMessages || [];
-    draft.contactMessages.unshift(entry);
+    draft.contactMessages = upsertByKey(draft.contactMessages, clientEntry, 'id');
     return draft;
   });
-  addActivity(`New contact message ${entry.id} received from ${entry.name}`);
-  return entry;
+  return clientEntry;
 }
 
 export async function adminUpdateContactMessageStatus(msgId, status) {
-  if (isApiMode()) {
-    const updated = await requestJson(`/admin/messages/${encodeURIComponent(msgId)}`, {
-      method: 'PATCH',
-      auth: 'admin',
-      body: JSON.stringify({ status }),
+  if (APP_CONFIG.MODE !== 'firebase') return null;
+  const path = `contactMessages/${msgId}`;
+  try {
+    const ref = doc(db, 'contactMessages', msgId);
+    await updateDoc(ref, {
+      status,
+      updatedAt: serverTimestamp(),
     });
+    const snap = await getDoc(ref);
+    const updated = snap.exists() ? snapToObj(snap) : { id: msgId, status };
     setState((draft) => {
       draft.contactMessages = upsertByKey(draft.contactMessages, updated, 'id');
       return draft;
     });
+    await logActivityToFirestore(`Marked contact message ${msgId} as ${status}`);
     return updated;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
-  setState((draft) => {
-    const msg = (draft.contactMessages || []).find((m) => m.id === msgId);
-    if (!msg) return draft;
-    msg.status = status;
-    draft.activities.unshift({
-      id: generateId('ACT'),
-      text: `Marked contact message ${msgId} as ${status}`,
-      time: new Date().toISOString(),
-    });
-    return draft;
-  });
 }
 
 export async function adminDeleteContactMessage(msgId) {
-  if (isApiMode()) {
-    await requestJson(`/admin/messages/${encodeURIComponent(msgId)}`, {
-      method: 'DELETE',
-      auth: 'admin',
-    });
+  if (APP_CONFIG.MODE !== 'firebase') return;
+  const path = `contactMessages/${msgId}`;
+  try {
+    await deleteDoc(doc(db, 'contactMessages', msgId));
     setState((draft) => {
       draft.contactMessages = (draft.contactMessages || []).filter((m) => m.id !== msgId);
       return draft;
     });
-    return;
+    await logActivityToFirestore(`Deleted contact message ${msgId}`);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
-  setState((draft) => {
-    draft.contactMessages = (draft.contactMessages || []).filter((m) => m.id !== msgId);
-    draft.activities.unshift({
-      id: generateId('ACT'),
-      text: `Deleted contact message ${msgId}`,
-      time: new Date().toISOString(),
-    });
-    return draft;
-  });
 }
 
-/* ---------- 7b. Ticket Machine & Private Passenger List Verification Sync ---------- */
-function reverifyMatchingRequests(draft, busNumber, refId, sourceLabel) {
+/* ---------- 9. Verification Sync (Ticket Machine & Private List) ---------- */
+async function reverifyMatchingRequestsFirestore(busNumber, refId, sourceLabel) {
   const code = normalizeBusNumber(busNumber);
   const ref = String(refId || '').trim().toUpperCase();
   const now = new Date().toISOString();
   let matched = 0;
 
-  (draft.extraTimeRequests || []).forEach((req) => {
-    if (
-      normalizeBusNumber(req.busNumber) === code &&
-      String(req.passengerRef || '').trim().toUpperCase() === ref &&
-      req.verificationStatus !== 'Verified'
-    ) {
-      req.verificationStatus = 'Verified';
-      req.verificationSource = sourceLabel;
-      req.history = req.history || [];
-      req.history.push({
-        status: req.status,
-        time: now,
-        note: `Automatically verified via ${sourceLabel}.`,
-      });
-      matched += 1;
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'extraTimeRequests'), where('busNumber', '==', code))
+    );
+    for (const d of snap.docs) {
+      const req = snapToObj(d);
+      if (
+        String(req.passengerRef || '').trim().toUpperCase() === ref &&
+        req.verificationStatus !== 'Verified' &&
+        !['Approved', 'Declined'].includes(req.status)
+      ) {
+        const nextHistory = [
+          ...(Array.isArray(req.history) ? req.history.slice(-18) : []),
+          {
+            status: req.status,
+            time: now,
+            note: `Automatically verified via ${sourceLabel}.`,
+          },
+        ];
+        await updateDoc(d.ref, {
+          verificationStatus: 'Verified',
+          verificationSource: sourceLabel,
+          history: nextHistory,
+          updatedAt: serverTimestamp(),
+        });
+        matched += 1;
+      }
     }
-  });
-
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, 'extraTimeRequests');
+  }
   return matched;
 }
 
 export async function staffIssueGovtTicket({ busNumber, ticketId, passengerName }) {
   const code = normalizeBusNumber(busNumber);
-  const id = String(ticketId || '').trim().toUpperCase();
+  const ticketCode = normalizeTicketKey(ticketId);
   const name = String(passengerName || '').trim();
-  if (!code || !id || !name) {
+  if (!code || !ticketCode || !name) {
     throw new Error('Bus number, ticket ID, and passenger name are required.');
   }
-  if (isApiMode()) {
-    const res = await requestJson('/staff/tickets', {
-      method: 'POST',
-      auth: 'staff',
-      body: JSON.stringify({ bus_number: code, ticket_id: id, passenger_name: name }),
-    });
-    await hydrateStaffInbox();
-    return res;
-  }
-  await delay(250);
+  if (!auth.currentUser?.uid) throw new Error('Staff authentication required.');
+
+  const docId = `${code}_${ticketCode}`.replace(/[^a-zA-Z0-9_-]/g, '_');
   const now = new Date().toISOString();
-  let verifiedCount = 0;
-  setState((draft) => {
-    draft.govtTicketFeed = draft.govtTicketFeed || [];
-    const exists = draft.govtTicketFeed.some(
-      (t) => normalizeBusNumber(t.busNumber) === code && String(t.ticketId).toUpperCase() === id
-    );
-    if (exists) {
-      throw new Error(`Ticket ID ${id} already exists for bus ${code}.`);
+  const path = `govtTicketFeed/${docId}`;
+
+  try {
+    const existing = await getDoc(doc(db, 'govtTicketFeed', docId));
+    if (existing.exists()) {
+      throw new Error(`Ticket ID ${ticketCode} already exists for bus ${code}.`);
     }
-    draft.govtTicketFeed.unshift({
+    const lookupRef = doc(db, 'ticketLookups', ticketCode);
+    const existingLookup = await getDoc(lookupRef);
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'govtTicketFeed', docId), {
+      id: docId,
       busNumber: code,
-      ticketId: id,
+      ticketId: ticketCode,
       passengerName: name,
       issuedAt: now,
+      issuedByUid: auth.currentUser.uid,
+      createdAt: serverTimestamp(),
     });
-    verifiedCount = reverifyMatchingRequests(draft, code, id, 'Conductor ticket machine (demo record)');
-    draft.activities.unshift({
-      id: generateId('ACT'),
-      text: `Ticket ${id} issued on ${code} via ticket machine${verifiedCount ? ` (auto-verified ${verifiedCount} request)` : ''}`,
-      time: now,
+    batch.set(lookupRef, {
+      ticketKey: ticketCode,
+      busNumber: code,
+      sourceType: 'govt',
+      active: true,
+      createdAt: existingLookup.exists()
+        ? existingLookup.data().createdAt || serverTimestamp()
+        : serverTimestamp(),
+      updatedAt: serverTimestamp(),
     });
-    return draft;
-  });
-  return { busNumber: code, ticketId: id, passengerName: name, issuedAt: now, verifiedCount };
+    await batch.commit();
+
+    const verifiedCount = await reverifyMatchingRequestsFirestore(
+      code,
+      ticketCode,
+      'Conductor ticket machine'
+    );
+    await logActivityToFirestore(
+      `Ticket ${ticketCode} issued on ${code}${verifiedCount ? ` (auto-verified ${verifiedCount} request)` : ''}`
+    );
+    await hydrateStaffInbox();
+    return { busNumber: code, ticketId: ticketCode, passengerName: name, issuedAt: now, verifiedCount };
+  } catch (error) {
+    if (error.message?.includes('already exists')) throw error;
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
 }
 
 export async function staffAddPrivateBooking({ busNumber, referenceId, passengerName }) {
   const code = normalizeBusNumber(busNumber);
-  const ref = String(referenceId || '').trim().toUpperCase();
+  const refCode = normalizeTicketKey(referenceId);
   const name = String(passengerName || '').trim();
-  if (!code || !ref || !name) {
+  if (!code || !refCode || !name) {
     throw new Error('Bus number, booking reference, and passenger name are required.');
   }
-  if (isApiMode()) {
-    const res = await requestJson('/staff/bookings', {
-      method: 'POST',
-      auth: 'staff',
-      body: JSON.stringify({ bus_number: code, reference_id: ref, passenger_name: name }),
-    });
-    await hydrateStaffInbox();
-    return res;
-  }
-  await delay(250);
+  if (!auth.currentUser?.uid) throw new Error('Staff authentication required.');
+
+  const docId = `${code}_${refCode}`.replace(/[^a-zA-Z0-9_-]/g, '_');
   const now = new Date().toISOString();
-  let verifiedCount = 0;
-  setState((draft) => {
-    draft.privateBookings = draft.privateBookings || [];
-    const exists = draft.privateBookings.some(
-      (b) => normalizeBusNumber(b.busNumber) === code && String(b.referenceId).toUpperCase() === ref
-    );
-    if (exists) {
-      throw new Error(`Booking reference ${ref} already exists for bus ${code}.`);
+  const path = `privateBookings/${docId}`;
+
+  try {
+    const existing = await getDoc(doc(db, 'privateBookings', docId));
+    if (existing.exists()) {
+      throw new Error(`Booking reference ${refCode} already exists for bus ${code}.`);
     }
-    draft.privateBookings.unshift({
+    const lookupRef = doc(db, 'ticketLookups', refCode);
+    const existingLookup = await getDoc(lookupRef);
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'privateBookings', docId), {
+      id: docId,
       busNumber: code,
-      referenceId: ref,
+      referenceId: refCode,
       passengerName: name,
       addedAt: now,
+      addedByUid: auth.currentUser.uid,
+      createdAt: serverTimestamp(),
     });
-    verifiedCount = reverifyMatchingRequests(draft, code, ref, 'Private booking list (demo record)');
-    draft.activities.unshift({
-      id: generateId('ACT'),
-      text: `Private booking ${ref} added to ${code}${verifiedCount ? ` (auto-verified ${verifiedCount} request)` : ''}`,
-      time: now,
+    batch.set(lookupRef, {
+      ticketKey: refCode,
+      busNumber: code,
+      sourceType: 'private',
+      active: true,
+      createdAt: existingLookup.exists()
+        ? existingLookup.data().createdAt || serverTimestamp()
+        : serverTimestamp(),
+      updatedAt: serverTimestamp(),
     });
-    return draft;
-  });
-  return { busNumber: code, referenceId: ref, passengerName: name, addedAt: now, verifiedCount };
-}
+    await batch.commit();
 
-/* ---------- 7c. Admin Authentication (First-Run Setup + Password + Firebase Google Auth) ---------- */
-export async function getAdminBootstrapStatus() {
-  if (!isApiMode()) return { requiresSetup: false };
-  return requestJson('/auth/admin/bootstrap-status', { auth: 'none' });
-}
-
-export async function setupAdminPassword(adminId, password) {
-  const id = String(adminId || 'ADMIN-01').trim().toUpperCase();
-  const pw = String(password || '');
-  if (id.length < 3 || pw.length < 8) {
-    throw new Error('Admin ID (min 3 chars) and password (min 8 chars) are required.');
-  }
-  const res = await requestJson('/auth/admin/setup', {
-    method: 'POST',
-    auth: 'none',
-    body: JSON.stringify({ admin_id: id, password: pw }),
-  });
-  saveAdminSession(res.admin, res.token);
-  await hydrateAdminState();
-  return res.admin;
-}
-
-export async function loginAdmin(adminId, password) {
-  const id = String(adminId || '').trim().toUpperCase();
-  const pw = String(password || '');
-  if (!id || !pw) {
-    throw new Error('Admin ID and password are required.');
-  }
-  if (isApiMode()) {
-    const res = await requestJson('/auth/admin/login', {
-      method: 'POST',
-      auth: 'none',
-      body: JSON.stringify({ admin_id: id, password: pw }),
-    });
-    saveAdminSession(res.admin, res.token);
-    await hydrateAdminState();
-    return res.admin;
-  }
-  await delay(380);
-  if (id.length < 3 || pw.length < 6) {
-    throw new Error('Invalid Admin ID or password. Password must be at least 6 characters.');
-  }
-  const session = {
-    adminId: id,
-    name: 'Fleet Administrator',
-    role: 'Admin',
-    loginAt: new Date().toISOString(),
-  };
-  saveAdminSession(session);
-  return session;
-}
-
-export async function loginAdminWithFirebase() {
-  const { user, idToken } = await signInWithGooglePopup();
-  const res = await requestJson('/auth/admin/firebase', {
-    method: 'POST',
-    auth: 'none',
-    body: JSON.stringify({ idToken }),
-  });
-  saveAdminSession(res.admin, res.token);
-  await syncUserProfileToFirestore(user, 'Admin');
-  const state = await hydrateAdminState();
-  syncStaffDirectoryToFirestore(state.drivers, state.conductors);
-  (state.buses || []).forEach((bus) => syncBusToFirestore(bus));
-  (state.routes || []).forEach((route) => syncRouteToFirestore(route));
-  return res.admin;
-}
-
-export async function logoutAdminSession() {
-  clearAdminSession();
-  await signOutFirebase();
-}
-
-/* ---------- 8. Staff Authentication (Claim + Login + Firebase Google Auth) ---------- */
-export async function getStaffBootstrapStatus(staffId) {
-  if (!isApiMode()) return { needsClaim: false };
-  return requestJson(`/auth/staff/bootstrap-status?staffId=${encodeURIComponent(staffId || '')}`, {
-    auth: 'none',
-  });
-}
-
-export async function claimStaffPassword(staffId, password) {
-  const id = String(staffId || '').trim().toUpperCase();
-  const pw = String(password || '');
-  if (!id || pw.length < 6) {
-    throw new Error('Staff ID and password (min 6 characters) are required.');
-  }
-  const res = await requestJson('/auth/staff/claim', {
-    method: 'POST',
-    auth: 'none',
-    body: JSON.stringify({ staff_id: id, password: pw }),
-  });
-  saveSession(res.staff, res.token);
-  await hydrateStaffInbox();
-  return res.staff;
-}
-
-export async function loginStaff(staffId, password) {
-  const id = String(staffId || '').trim().toUpperCase();
-  const pw = String(password || '');
-  if (!id || !pw) {
-    throw new Error('Staff ID and password are required.');
-  }
-  if (isApiMode()) {
-    const res = await requestJson('/auth/staff/login', {
-      method: 'POST',
-      auth: 'none',
-      body: JSON.stringify({ staff_id: id, password: pw }),
-    });
-    saveSession(res.staff, res.token);
+    const verifiedCount = await reverifyMatchingRequestsFirestore(
+      code,
+      refCode,
+      'Private passenger booking list'
+    );
+    await logActivityToFirestore(
+      `Private booking ${refCode} added to ${code}${verifiedCount ? ` (auto-verified ${verifiedCount} request)` : ''}`
+    );
     await hydrateStaffInbox();
-    return res.staff;
+    return { busNumber: code, referenceId: refCode, passengerName: name, addedAt: now, verifiedCount };
+  } catch (error) {
+    if (error.message?.includes('already exists')) throw error;
+    handleFirestoreError(error, OperationType.CREATE, path);
   }
-  await delay(420);
-  const s = getState();
-  const driver = s.drivers.find((d) => d.id.toUpperCase() === id);
-  const conductor = s.conductors.find((c) => c.id.toUpperCase() === id);
-  const person = driver || conductor;
-
-  if (!person) {
-    throw new Error('Invalid Staff ID or password. Please verify your assigned ID with your administrator.');
-  }
-  if (person.status !== 'Active') {
-    throw new Error('This staff account is currently inactive. Contact your fleet administrator.');
-  }
-  const verifier = getStaffAuthVerifier(person.id);
-  if (verifier) {
-    const attemptHash = await computeSaltedHash(pw, verifier.salt);
-    if (attemptHash !== verifier.hash) {
-      throw new Error('Invalid Staff ID or password. Please use your updated password.');
-    }
-  } else if (pw.length < 4) {
-    throw new Error('Invalid Staff ID or password.');
-  }
-
-  const session = {
-    staffId: person.id,
-    name: person.fullName,
-    role: driver ? 'Driver' : 'Conductor',
-    email: person.email,
-    phone: person.phone,
-    assignedBusNumber: person.assignedBusNumber || '',
-    loginAt: new Date().toISOString(),
-  };
-  saveSession(session);
-  return session;
 }
 
-export async function loginStaffWithFirebase() {
-  const { user, idToken } = await signInWithGooglePopup();
-  const res = await requestJson('/auth/staff/firebase', {
-    method: 'POST',
-    auth: 'none',
-    body: JSON.stringify({ idToken }),
-  });
-  saveSession(res.staff, res.token);
-  syncUserProfileToFirestore(user, res.staff.role === 'Admin' ? 'Admin' : 'Staff', res.staff.staffId);
-  await hydrateStaffInbox();
-  return res.staff;
-}
-
-export async function logoutStaffSession() {
-  clearSession();
-  await signOutFirebase();
-}
-
-export async function updateStaffProfile(updates) {
-  if (isApiMode()) {
-    const updated = await requestJson('/staff/profile', {
-      method: 'PATCH',
-      auth: 'staff',
-      body: JSON.stringify(updates),
-    });
-    const cur = getSession() || {};
-    saveSession({ ...cur, ...updated, loginAt: cur.loginAt || new Date().toISOString() });
-    return getSession();
-  }
-  await delay(280);
-  const session = getSession();
-  if (!session) throw new Error('Not signed in.');
-  const updatedSession = {
-    ...session,
-    name: updates.name?.trim() || session.name,
-    email: updates.email?.trim() || session.email,
-    phone: updates.phone?.trim() || session.phone,
-  };
-  setState((draft) => {
-    assertUniqueStaffContact(draft, {
-      email: updatedSession.email,
-      phone: updatedSession.phone,
-      excludeId: session.staffId,
-    });
-    const targetList = session.role === 'Driver' ? draft.drivers : draft.conductors;
-    const item = targetList.find((x) => x.id === session.staffId);
-    if (item) {
-      item.fullName = updatedSession.name;
-      item.email = updatedSession.email;
-      item.phone = updatedSession.phone;
-    }
-    return draft;
-  });
-  saveSession(updatedSession);
-  return updatedSession;
-}
-
-export async function changeStaffPassword(currentPassword, newPassword) {
-  if (isApiMode()) {
-    return requestJson('/staff/password', {
-      method: 'POST',
-      auth: 'staff',
-      body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
-    });
-  }
-  await delay(300);
-  const session = getSession();
-  if (!session) throw new Error('Not signed in.');
-  if (!currentPassword || !newPassword || newPassword.length < 8) {
-    throw new Error('New password must be at least 8 characters long.');
-  }
-  if (newPassword === currentPassword) {
-    throw new Error('New password must be different from your current password.');
-  }
-  const existing = getStaffAuthVerifier(session.staffId);
-  if (existing) {
-    const curHash = await computeSaltedHash(currentPassword, existing.salt);
-    if (curHash !== existing.hash) {
-      throw new Error('Current password is incorrect.');
-    }
-  }
-  const salt = generateSalt();
-  const hash = await computeSaltedHash(newPassword, salt);
-  saveStaffAuthVerifier(session.staffId, { salt, hash });
-  addActivity(`Staff ${session.staffId} updated their account password`);
-  return {
-    ok: true,
-    message: 'Password updated. Only your new password can be used to sign in.',
-  };
-}
-
-/* ---------- 9. Admin CRUD Operations ---------- */
+/* ---------- 10. Admin CRUD Operations ---------- */
 export async function adminSaveBus(busData, existingId = null) {
   const num = normalizeBusNumber(busData.busNumber);
   if (!num) throw new Error('Bus number is required.');
-  if (isApiMode()) {
-    const saved = await requestJson(
-      existingId ? `/admin/buses/${encodeURIComponent(existingId)}` : '/admin/buses',
-      {
-        method: existingId ? 'PUT' : 'POST',
-        auth: 'admin',
-        body: JSON.stringify({ ...busData, busNumber: num }),
+  if (!getAdminSession()) throw new Error('Administrator authentication required.');
+
+  const s = getState();
+  const conflict = s.buses.find(
+    (b) => normalizeBusNumber(b.busNumber) === num && b.id !== existingId
+  );
+  if (conflict) throw new Error(`Bus number ${num} already exists.`);
+
+  if (busData.driverId) {
+    const otherBus = s.buses.find((b) => b.driverId === busData.driverId && b.id !== existingId);
+    if (otherBus) {
+      throw new Error(`Driver ${busData.driverId} is already assigned to bus ${otherBus.busNumber}.`);
+    }
+  }
+  if (busData.conductorId) {
+    const otherBus = s.buses.find(
+      (b) => b.conductorId === busData.conductorId && b.id !== existingId
+    );
+    if (otherBus) {
+      throw new Error(
+        `Conductor ${busData.conductorId} is already assigned to bus ${otherBus.busNumber}.`
+      );
+    }
+  }
+
+  const prevBus = existingId ? s.buses.find((b) => b.id === existingId) : null;
+  const targetBusDocId = prevBus ? normalizeBusNumber(prevBus.busNumber) : num;
+  const driverObj = busData.driverId ? s.drivers.find((d) => d.id === busData.driverId) : null;
+  const condObj = busData.conductorId ? s.conductors.find((c) => c.id === busData.conductorId) : null;
+
+  const busDocRef = doc(db, 'buses', targetBusDocId);
+  let createdAtVal = serverTimestamp();
+  if (prevBus) {
+    const existingSnap = await getDoc(busDocRef);
+    if (existingSnap.exists()) {
+      createdAtVal = existingSnap.data().createdAt || serverTimestamp();
+    }
+  }
+
+  const busType = busData.type || 'Government';
+  const prevDp = prevBus?.destinationProgress || {};
+  const resolvedTotalDist = Number(busData.totalDistanceKm ?? prevDp.totalDistanceKm) || 120;
+  const resolvedQrPhoto =
+    busData.qrPhotoUrl !== undefined
+      ? String(busData.qrPhotoUrl || '').trim()
+      : String(prevBus?.qrPhotoUrl || '').trim();
+
+  const busRecord = {
+    id: prevBus?.id || generateId('BUS'),
+    busNumber: targetBusDocId,
+    displayCode: String(busData.displayCode || prevBus?.displayCode || num).trim(),
+    type: busType,
+    origin: String(busData.origin || '').trim(),
+    destination: String(busData.destination || '').trim(),
+    departureTime: busData.departureTime || '08:00',
+    tripStatus: busData.tripStatus || 'On Time',
+    activeTripCode: prevBus?.activeTripCode || `TRP-${targetBusDocId.slice(-4)}`,
+    routeId: busData.routeId || '',
+    driverId: busData.driverId || '',
+    conductorId: busData.conductorId || '',
+    driverSummary: buildDriverSummary(driverObj),
+    conductorSummary: buildConductorSummary(condObj),
+    active: Boolean(busData.active),
+    qrActive: prevBus ? Boolean(prevBus.qrActive) : true,
+    qrPhotoUrl: resolvedQrPhoto,
+    destinationProgress:
+      busType === 'Private'
+        ? {
+            totalDistanceKm: resolvedTotalDist,
+            remainingDistanceKm:
+              busData.remainingDistanceKm !== undefined
+                ? Number(busData.remainingDistanceKm)
+                : prevDp.remainingDistanceKm ?? resolvedTotalDist,
+            eta: String(busData.eta ?? prevDp.eta ?? 'Pending GPS').trim(),
+            breakLocation: String(
+              busData.breakLocation ?? prevDp.breakLocation ?? 'Highway Rest Plaza'
+            ).trim(),
+            breakTime: String(busData.breakTime ?? prevDp.breakTime ?? '10:30').trim(),
+            breakDurationMin:
+              Number(busData.breakDurationMin ?? prevDp.breakDurationMin) || 20,
+            breakDistanceKm: prevDp.breakDistanceKm ?? null,
+            breakEtaMin: prevDp.breakEtaMin ?? null,
+          }
+        : null,
+    createdAt: createdAtVal,
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(busDocRef, busRecord);
+
+    const depBatch = writeBatch(db);
+    if (!prevBus) {
+      depBatch.set(doc(db, 'locations', targetBusDocId), defaultLocationForBus(targetBusDocId));
+    }
+
+    const syncMemberRosterBus = async (member, busCode) => {
+      if (!member) return;
+      if (member.email) {
+        const ref = doc(db, 'staffRoster', emailToKey(member.email));
+        const snap = await getDoc(ref);
+        if (snap.exists()) {
+          depBatch.update(ref, { assignedBusNumber: busCode, updatedAt: serverTimestamp() });
+        }
       }
+      const pKey = phoneToKey(member.phone);
+      if (pKey) {
+        const pRef = doc(db, 'staffPhoneRoster', pKey);
+        const pSnap = await getDoc(pRef);
+        if (pSnap.exists()) {
+          depBatch.update(pRef, { assignedBusNumber: busCode, updatedAt: serverTimestamp() });
+        }
+      }
+    };
+
+    const prevDriverId = prevBus?.driverId || '';
+    const prevCondId = prevBus?.conductorId || '';
+    if (prevDriverId && prevDriverId !== busRecord.driverId) {
+      const oldD = s.drivers.find((x) => x.id === prevDriverId);
+      if (oldD) {
+        depBatch.update(doc(db, 'drivers', oldD.id), {
+          assignedBusNumber: '',
+          updatedAt: serverTimestamp(),
+        });
+        await syncMemberRosterBus(oldD, '');
+      }
+    }
+    if (prevCondId && prevCondId !== busRecord.conductorId) {
+      const oldC = s.conductors.find((x) => x.id === prevCondId);
+      if (oldC) {
+        depBatch.update(doc(db, 'conductors', oldC.id), {
+          assignedBusNumber: '',
+          updatedAt: serverTimestamp(),
+        });
+        await syncMemberRosterBus(oldC, '');
+      }
+    }
+    if (driverObj) {
+      depBatch.update(doc(db, 'drivers', driverObj.id), {
+        assignedBusNumber: targetBusDocId,
+        updatedAt: serverTimestamp(),
+      });
+      await syncMemberRosterBus(driverObj, targetBusDocId);
+    }
+    if (condObj) {
+      depBatch.update(doc(db, 'conductors', condObj.id), {
+        assignedBusNumber: targetBusDocId,
+        updatedAt: serverTimestamp(),
+      });
+      await syncMemberRosterBus(condObj, targetBusDocId);
+    }
+
+    await depBatch.commit();
+    await logActivityToFirestore(
+      `${prevBus ? 'Updated' : 'Added'} bus ${targetBusDocId} (${busRecord.type})`
     );
     await hydrateAdminState();
-    syncBusToFirestore(saved);
-    return saved;
+    return busRecord;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `buses/${targetBusDocId}`);
   }
-  setState((draft) => {
-    const conflict = draft.buses.find(
-      (b) => normalizeBusNumber(b.busNumber) === num && b.id !== existingId
-    );
-    if (conflict) throw new Error(`Bus number ${num} already exists.`);
-    if (busData.driverId) {
-      const otherBus = draft.buses.find((b) => b.driverId === busData.driverId && b.id !== existingId);
-      if (otherBus) {
-        throw new Error(`Driver ${busData.driverId} is already assigned to bus ${otherBus.busNumber}.`);
-      }
-    }
-    if (busData.conductorId) {
-      const otherBus = draft.buses.find((b) => b.conductorId === busData.conductorId && b.id !== existingId);
-      if (otherBus) {
-        throw new Error(`Conductor ${busData.conductorId} is already assigned to bus ${otherBus.busNumber}.`);
-      }
-    }
-    let prevDriverId = '';
-    let prevConductorId = '';
-    if (existingId) {
-      const idx = draft.buses.findIndex((b) => b.id === existingId);
-      if (idx === -1) throw new Error('Bus record not found.');
-      prevDriverId = draft.buses[idx].driverId || '';
-      prevConductorId = draft.buses[idx].conductorId || '';
-      draft.buses[idx] = {
-        ...draft.buses[idx],
-        ...busData,
-        busNumber: num,
-        displayCode: busData.displayCode?.trim() || draft.buses[idx].displayCode || num,
-      };
-      draft.activities.unshift({ id: generateId('ACT'), text: `Updated bus ${num} (${busData.type})`, time: new Date().toISOString() });
-    } else {
-      draft.buses.unshift({
-        id: `bus-${Date.now()}`,
-        busNumber: num,
-        displayCode: busData.displayCode?.trim() || num,
-        type: busData.type || 'Government',
-        origin: busData.origin.trim(),
-        destination: busData.destination.trim(),
-        departureTime: busData.departureTime || '08:00',
-        tripStatus: busData.tripStatus || 'On Time',
-        activeTripCode: `TRP-${num.slice(-4)}`,
-        routeId: busData.routeId || '',
-        driverId: busData.driverId || '',
-        conductorId: busData.conductorId || '',
-        active: Boolean(busData.active),
-        qrActive: true,
-        location: {
-          status: 'unavailable',
-          lat: null,
-          lng: null,
-          currentLabel: 'No live GPS source connected',
-          lastUpdated: null,
-          nextStopDistanceKm: null,
-          nextStopEtaMin: null,
-        },
-        destinationProgress:
-          busData.type === 'Private'
-            ? {
-                totalDistanceKm: Number(busData.totalDistanceKm) || 120,
-                remainingDistanceKm: Number(busData.totalDistanceKm) || 120,
-                eta: 'Pending GPS',
-                breakLocation: busData.breakLocation?.trim() || 'Not configured',
-                breakDistanceKm: null,
-                breakEtaMin: null,
-              }
-            : null,
-      });
-      draft.activities.unshift({ id: generateId('ACT'), text: `Added new ${busData.type.toLowerCase()} bus ${num}`, time: new Date().toISOString() });
-    }
-    if (prevDriverId && prevDriverId !== busData.driverId) {
-      const oldD = draft.drivers.find((x) => x.id === prevDriverId);
-      if (oldD && normalizeBusNumber(oldD.assignedBusNumber) === num) oldD.assignedBusNumber = '';
-    }
-    if (prevConductorId && prevConductorId !== busData.conductorId) {
-      const oldC = draft.conductors.find((x) => x.id === prevConductorId);
-      if (oldC && normalizeBusNumber(oldC.assignedBusNumber) === num) oldC.assignedBusNumber = '';
-    }
-    if (busData.driverId) {
-      const d = draft.drivers.find((x) => x.id === busData.driverId);
-      if (d) d.assignedBusNumber = num;
-    }
-    if (busData.conductorId) {
-      const c = draft.conductors.find((x) => x.id === busData.conductorId);
-      if (c) c.assignedBusNumber = num;
-    }
-    return draft;
-  });
 }
 
 export async function adminDeleteBus(busId) {
-  if (isApiMode()) {
-    await requestJson(`/admin/buses/${encodeURIComponent(busId)}`, {
-      method: 'DELETE',
-      auth: 'admin',
-    });
-    await hydrateAdminState();
-    return;
-  }
-  setState((draft) => {
-    const bus = draft.buses.find((b) => b.id === busId);
-    draft.buses = draft.buses.filter((b) => b.id !== busId);
-    if (bus) {
-      const busNum = normalizeBusNumber(bus.busNumber);
-      draft.drivers.forEach((d) => {
-        if (d.id === bus.driverId || normalizeBusNumber(d.assignedBusNumber) === busNum) {
-          d.assignedBusNumber = '';
+  const s = getState();
+  const bus = s.buses.find((b) => b.id === busId);
+  if (!bus) return;
+  const busNum = normalizeBusNumber(bus.busNumber);
+
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'buses', busNum));
+    batch.delete(doc(db, 'locations', busNum));
+
+    const unassignPhoneRoster = async (member) => {
+      const pKey = phoneToKey(member.phone);
+      if (pKey) {
+        const pRef = doc(db, 'staffPhoneRoster', pKey);
+        const pSnap = await getDoc(pRef);
+        if (pSnap.exists()) {
+          batch.update(pRef, { assignedBusNumber: '', updatedAt: serverTimestamp() });
         }
-      });
-      draft.conductors.forEach((c) => {
-        if (c.id === bus.conductorId || normalizeBusNumber(c.assignedBusNumber) === busNum) {
-          c.assignedBusNumber = '';
+      }
+    };
+
+    for (const d of s.drivers) {
+      if (d.id === bus.driverId || normalizeBusNumber(d.assignedBusNumber) === busNum) {
+        batch.update(doc(db, 'drivers', d.id), {
+          assignedBusNumber: '',
+          updatedAt: serverTimestamp(),
+        });
+        if (d.email) {
+          batch.update(doc(db, 'staffRoster', emailToKey(d.email)), {
+            assignedBusNumber: '',
+            updatedAt: serverTimestamp(),
+          });
         }
-      });
-      draft.assignments = (draft.assignments || []).filter(
-        (a) => normalizeBusNumber(a.busNumber) !== busNum
-      );
-      draft.activities.unshift({
-        id: generateId('ACT'),
-        text: `Removed bus ${bus.busNumber}; assigned driver and conductor marked unassigned`,
-        time: new Date().toISOString(),
-      });
+        await unassignPhoneRoster(d);
+      }
     }
-    return draft;
-  });
+
+    for (const c of s.conductors) {
+      if (c.id === bus.conductorId || normalizeBusNumber(c.assignedBusNumber) === busNum) {
+        batch.update(doc(db, 'conductors', c.id), {
+          assignedBusNumber: '',
+          updatedAt: serverTimestamp(),
+        });
+        if (c.email) {
+          batch.update(doc(db, 'staffRoster', emailToKey(c.email)), {
+            assignedBusNumber: '',
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await unassignPhoneRoster(c);
+      }
+    }
+
+    (s.assignments || []).forEach((a) => {
+      if (normalizeBusNumber(a.busNumber) === busNum) {
+        batch.delete(doc(db, 'assignments', a.id));
+      }
+    });
+
+    await batch.commit();
+    await logActivityToFirestore(
+      `Removed bus ${busNum}; assigned driver and conductor marked unassigned`
+    );
+    await hydrateAdminState();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `buses/${busNum}`);
+  }
 }
 
 export async function adminToggleBusActive(busId) {
-  if (isApiMode()) {
-    const updated = await requestJson(`/admin/buses/${encodeURIComponent(busId)}/toggle`, {
-      method: 'PATCH',
-      auth: 'admin',
+  const s = getState();
+  const bus = s.buses.find((b) => b.id === busId);
+  if (!bus) return null;
+  const busNum = normalizeBusNumber(bus.busNumber);
+  const nextActive = !bus.active;
+
+  try {
+    await updateDoc(doc(db, 'buses', busNum), {
+      active: nextActive,
+      updatedAt: serverTimestamp(),
     });
+    await logActivityToFirestore(`${nextActive ? 'Activated' : 'Deactivated'} bus ${busNum}`);
     await hydrateAdminState();
-    syncBusToFirestore(updated);
-    return updated;
+    return { ...bus, active: nextActive };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `buses/${busNum}`);
   }
-  setState((draft) => {
-    const bus = draft.buses.find((b) => b.id === busId);
-    if (!bus) return draft;
-    bus.active = !bus.active;
-    draft.activities.unshift({
-      id: generateId('ACT'),
-      text: `${bus.active ? 'Activated' : 'Deactivated'} bus ${bus.busNumber}`,
-      time: new Date().toISOString(),
-    });
-    return draft;
-  });
 }
 
 export async function adminSaveDriver(driverData, existingId = null) {
   const id = String(driverData.id || '').trim().toUpperCase();
   if (!id) throw new Error('Driver ID is required.');
-  if (isApiMode()) {
-    const saved = await requestJson(
-      existingId ? `/admin/drivers/${encodeURIComponent(existingId)}` : '/admin/drivers',
-      {
-        method: existingId ? 'PUT' : 'POST',
-        auth: 'admin',
-        body: JSON.stringify({ ...driverData, id }),
+  const s = getState();
+
+  if (!existingId && s.drivers.some((d) => d.id.toUpperCase() === id)) {
+    throw new Error(`Driver ID ${id} already exists.`);
+  }
+  if (s.conductors.some((c) => c.id.toUpperCase() === id)) {
+    throw new Error(`ID ${id} is already used by a conductor.`);
+  }
+  assertUniqueStaffContact(s, {
+    email: driverData.email,
+    phone: driverData.phone,
+    excludeId: existingId,
+  });
+
+  const targetId = existingId || id;
+  const targetBusNum = normalizeBusNumber(driverData.assignedBusNumber);
+  if (targetBusNum) {
+    const targetBus = s.buses.find((b) => normalizeBusNumber(b.busNumber) === targetBusNum);
+    if (targetBus && targetBus.driverId && targetBus.driverId !== targetId) {
+      throw new Error(`Bus ${targetBus.busNumber} already has driver ${targetBus.driverId} assigned.`);
+    }
+  }
+
+  const prevDriver = existingId ? s.drivers.find((d) => d.id === existingId) : null;
+  const driverRef = doc(db, 'drivers', targetId);
+  let createdAtVal = serverTimestamp();
+  if (prevDriver) {
+    const snap = await getDoc(driverRef);
+    if (snap.exists()) createdAtVal = snap.data().createdAt || serverTimestamp();
+  }
+
+  const email = normalizeEmail(driverData.email);
+  const emailKey = emailToKey(email);
+  const photoUrl =
+    driverData.photoUrl !== undefined
+      ? String(driverData.photoUrl || '').trim()
+      : String(prevDriver?.photoUrl || '').trim();
+  const driverRecord = {
+    id: targetId,
+    fullName: String(driverData.fullName || '').trim(),
+    phone: String(driverData.phone || '').trim(),
+    email,
+    licenceStatus: driverData.licenceStatus || 'Pending',
+    assignedBusNumber: targetBusNum,
+    photoUrl,
+    status: driverData.status || 'Active',
+    createdAt: createdAtVal,
+    updatedAt: serverTimestamp(),
+  };
+
+  const phoneKey = phoneToKey(driverRecord.phone);
+  let rosterCreatedAt = serverTimestamp();
+  if (emailKey) {
+    const rSnap = await getDoc(doc(db, 'staffRoster', emailKey));
+    if (rSnap.exists()) rosterCreatedAt = rSnap.data().createdAt || serverTimestamp();
+  }
+  let phoneRosterCreatedAt = serverTimestamp();
+  if (phoneKey) {
+    const prSnap = await getDoc(doc(db, 'staffPhoneRoster', phoneKey));
+    if (prSnap.exists()) phoneRosterCreatedAt = prSnap.data().createdAt || serverTimestamp();
+  }
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(driverRef, driverRecord);
+
+    if (prevDriver?.email && emailToKey(prevDriver.email) !== emailKey) {
+      batch.delete(doc(db, 'staffRoster', emailToKey(prevDriver.email)));
+    }
+    if (emailKey) {
+      batch.set(doc(db, 'staffRoster', emailKey), {
+        emailKey,
+        email,
+        staffId: targetId,
+        staffType: 'Driver',
+        fullName: driverRecord.fullName,
+        assignedBusNumber: targetBusNum,
+        status: driverRecord.status,
+        createdAt: rosterCreatedAt,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    if (prevDriver?.phone && phoneToKey(prevDriver.phone) !== phoneKey) {
+      batch.delete(doc(db, 'staffPhoneRoster', phoneToKey(prevDriver.phone)));
+    }
+    if (phoneKey) {
+      batch.set(doc(db, 'staffPhoneRoster', phoneKey), {
+        phoneKey,
+        phone: driverRecord.phone,
+        email,
+        staffId: targetId,
+        staffType: 'Driver',
+        fullName: driverRecord.fullName,
+        assignedBusNumber: targetBusNum,
+        status: driverRecord.status,
+        createdAt: phoneRosterCreatedAt,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const prevBusNum = normalizeBusNumber(prevDriver?.assignedBusNumber);
+    if (prevBusNum && prevBusNum !== targetBusNum) {
+      const oldBus = s.buses.find((b) => normalizeBusNumber(b.busNumber) === prevBusNum);
+      if (oldBus && oldBus.driverId === targetId) {
+        batch.update(doc(db, 'buses', prevBusNum), {
+          driverId: '',
+          driverSummary: null,
+          updatedAt: serverTimestamp(),
+        });
       }
+    }
+    if (targetBusNum) {
+      const bus = s.buses.find((b) => normalizeBusNumber(b.busNumber) === targetBusNum);
+      if (bus) {
+        batch.update(doc(db, 'buses', targetBusNum), {
+          driverId: targetId,
+          driverSummary: buildDriverSummary(driverRecord),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
+    await batch.commit();
+    await logActivityToFirestore(
+      `${existingId ? 'Updated' : 'Added'} driver ${driverRecord.fullName} (${targetId})`
     );
     await hydrateAdminState();
-    syncStaffInviteToFirestore(saved);
-    return saved;
+    return driverRecord;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `drivers/${targetId}`);
   }
-  setState((draft) => {
-    if (!existingId && draft.drivers.some((d) => d.id.toUpperCase() === id)) {
-      throw new Error(`Driver ID ${id} already exists.`);
-    }
-    if (draft.conductors.some((c) => c.id.toUpperCase() === id)) {
-      throw new Error(`ID ${id} is already used by a conductor.`);
-    }
-    assertUniqueStaffContact(draft, { email: driverData.email, phone: driverData.phone, excludeId: existingId });
-    const targetBusNum = normalizeBusNumber(driverData.assignedBusNumber);
-    if (targetBusNum) {
-      const targetBus = draft.buses.find((b) => normalizeBusNumber(b.busNumber) === targetBusNum);
-      if (targetBus && targetBus.driverId && targetBus.driverId !== (existingId || id)) {
-        throw new Error(`Bus ${targetBus.busNumber} already has driver ${targetBus.driverId} assigned.`);
-      }
-    }
-    if (existingId) {
-      const idx = draft.drivers.findIndex((d) => d.id === existingId);
-      if (idx === -1) throw new Error('Driver not found.');
-      const prevBusNum = normalizeBusNumber(draft.drivers[idx].assignedBusNumber);
-      if (prevBusNum && prevBusNum !== targetBusNum) {
-        const oldBus = draft.buses.find((b) => normalizeBusNumber(b.busNumber) === prevBusNum);
-        if (oldBus && oldBus.driverId === existingId) oldBus.driverId = '';
-      }
-      draft.drivers[idx] = { ...draft.drivers[idx], ...driverData, assignedBusNumber: targetBusNum, id: existingId };
-      draft.activities.unshift({ id: generateId('ACT'), text: `Updated driver ${driverData.fullName} (${existingId})`, time: new Date().toISOString() });
-    } else {
-      draft.drivers.unshift({
-        id,
-        fullName: driverData.fullName.trim(),
-        phone: driverData.phone.trim(),
-        email: driverData.email.trim(),
-        licenceStatus: driverData.licenceStatus || 'Pending',
-        assignedBusNumber: targetBusNum,
-        status: driverData.status || 'Active',
-      });
-      draft.activities.unshift({ id: generateId('ACT'), text: `Added driver ${driverData.fullName} (${id})`, time: new Date().toISOString() });
-    }
-    if (targetBusNum) {
-      const bus = draft.buses.find((b) => normalizeBusNumber(b.busNumber) === targetBusNum);
-      if (bus) bus.driverId = existingId || id;
-    }
-    return draft;
-  });
 }
 
 export async function adminDeleteDriver(driverId) {
-  if (isApiMode()) {
-    const existing = getState().drivers.find((d) => d.id === driverId);
-    await requestJson(`/admin/drivers/${encodeURIComponent(driverId)}`, {
-      method: 'DELETE',
-      auth: 'admin',
-    });
-    if (existing?.email) deleteStaffEmailFromFirestore(existing.email);
-    await hydrateAdminState();
-    return;
-  }
-  setState((draft) => {
-    const target = draft.drivers.find((d) => d.id === driverId);
-    draft.drivers = draft.drivers.filter((d) => d.id !== driverId);
-    draft.buses.forEach((b) => {
-      if (b.driverId === driverId) b.driverId = '';
-    });
-    if (target) {
-      draft.activities.unshift({ id: generateId('ACT'), text: `Deleted driver ${target.fullName} (${driverId})`, time: new Date().toISOString() });
+  const s = getState();
+  const target = s.drivers.find((d) => d.id === driverId);
+  if (!target) return;
+
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'drivers', driverId));
+    if (target.email) {
+      batch.delete(doc(db, 'staffRoster', emailToKey(target.email)));
     }
-    return draft;
-  });
+    if (target.phone) {
+      const pKey = phoneToKey(target.phone);
+      if (pKey) batch.delete(doc(db, 'staffPhoneRoster', pKey));
+    }
+    s.buses.forEach((b) => {
+      if (b.driverId === driverId) {
+        batch.update(doc(db, 'buses', normalizeBusNumber(b.busNumber)), {
+          driverId: '',
+          driverSummary: null,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
+    await batch.commit();
+    await logActivityToFirestore(`Deleted driver ${target.fullName} (${driverId})`);
+    await hydrateAdminState();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `drivers/${driverId}`);
+  }
 }
 
 export async function adminSaveConductor(condData, existingId = null) {
   const id = String(condData.id || '').trim().toUpperCase();
   if (!id) throw new Error('Conductor ID is required.');
-  if (isApiMode()) {
-    const saved = await requestJson(
-      existingId ? `/admin/conductors/${encodeURIComponent(existingId)}` : '/admin/conductors',
-      {
-        method: existingId ? 'PUT' : 'POST',
-        auth: 'admin',
-        body: JSON.stringify({ ...condData, id }),
+  const s = getState();
+
+  if (!existingId && s.conductors.some((c) => c.id.toUpperCase() === id)) {
+    throw new Error(`Conductor ID ${id} already exists.`);
+  }
+  if (s.drivers.some((d) => d.id.toUpperCase() === id)) {
+    throw new Error(`ID ${id} is already used by a driver.`);
+  }
+  assertUniqueStaffContact(s, {
+    email: condData.email,
+    phone: condData.phone,
+    excludeId: existingId,
+  });
+
+  const targetId = existingId || id;
+  const targetBusNum = normalizeBusNumber(condData.assignedBusNumber);
+  if (targetBusNum) {
+    const targetBus = s.buses.find((b) => normalizeBusNumber(b.busNumber) === targetBusNum);
+    if (targetBus && targetBus.conductorId && targetBus.conductorId !== targetId) {
+      throw new Error(
+        `Bus ${targetBus.busNumber} already has conductor ${targetBus.conductorId} assigned.`
+      );
+    }
+  }
+
+  const prevCond = existingId ? s.conductors.find((c) => c.id === existingId) : null;
+  const condRef = doc(db, 'conductors', targetId);
+  let createdAtVal = serverTimestamp();
+  if (prevCond) {
+    const snap = await getDoc(condRef);
+    if (snap.exists()) createdAtVal = snap.data().createdAt || serverTimestamp();
+  }
+
+  const email = normalizeEmail(condData.email);
+  const emailKey = emailToKey(email);
+  const photoUrl =
+    condData.photoUrl !== undefined
+      ? String(condData.photoUrl || '').trim()
+      : String(prevCond?.photoUrl || '').trim();
+  const condRecord = {
+    id: targetId,
+    fullName: String(condData.fullName || '').trim(),
+    phone: String(condData.phone || '').trim(),
+    email,
+    assignedBusNumber: targetBusNum,
+    photoUrl,
+    status: condData.status || 'Active',
+    verificationStatus: condData.verificationStatus || 'Verified',
+    createdAt: createdAtVal,
+    updatedAt: serverTimestamp(),
+  };
+
+  const phoneKey = phoneToKey(condRecord.phone);
+  let rosterCreatedAt = serverTimestamp();
+  if (emailKey) {
+    const rSnap = await getDoc(doc(db, 'staffRoster', emailKey));
+    if (rSnap.exists()) rosterCreatedAt = rSnap.data().createdAt || serverTimestamp();
+  }
+  let phoneRosterCreatedAt = serverTimestamp();
+  if (phoneKey) {
+    const prSnap = await getDoc(doc(db, 'staffPhoneRoster', phoneKey));
+    if (prSnap.exists()) phoneRosterCreatedAt = prSnap.data().createdAt || serverTimestamp();
+  }
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(condRef, condRecord);
+
+    if (prevCond?.email && emailToKey(prevCond.email) !== emailKey) {
+      batch.delete(doc(db, 'staffRoster', emailToKey(prevCond.email)));
+    }
+    if (emailKey) {
+      batch.set(doc(db, 'staffRoster', emailKey), {
+        emailKey,
+        email,
+        staffId: targetId,
+        staffType: 'Conductor',
+        fullName: condRecord.fullName,
+        assignedBusNumber: targetBusNum,
+        status: condRecord.status,
+        createdAt: rosterCreatedAt,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    if (prevCond?.phone && phoneToKey(prevCond.phone) !== phoneKey) {
+      batch.delete(doc(db, 'staffPhoneRoster', phoneToKey(prevCond.phone)));
+    }
+    if (phoneKey) {
+      batch.set(doc(db, 'staffPhoneRoster', phoneKey), {
+        phoneKey,
+        phone: condRecord.phone,
+        email,
+        staffId: targetId,
+        staffType: 'Conductor',
+        fullName: condRecord.fullName,
+        assignedBusNumber: targetBusNum,
+        status: condRecord.status,
+        createdAt: phoneRosterCreatedAt,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const prevBusNum = normalizeBusNumber(prevCond?.assignedBusNumber);
+    if (prevBusNum && prevBusNum !== targetBusNum) {
+      const oldBus = s.buses.find((b) => normalizeBusNumber(b.busNumber) === prevBusNum);
+      if (oldBus && oldBus.conductorId === targetId) {
+        batch.update(doc(db, 'buses', prevBusNum), {
+          conductorId: '',
+          conductorSummary: null,
+          updatedAt: serverTimestamp(),
+        });
       }
+    }
+    if (targetBusNum) {
+      const bus = s.buses.find((b) => normalizeBusNumber(b.busNumber) === targetBusNum);
+      if (bus) {
+        batch.update(doc(db, 'buses', targetBusNum), {
+          conductorId: targetId,
+          conductorSummary: buildConductorSummary(condRecord),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
+    await batch.commit();
+    await logActivityToFirestore(
+      `${existingId ? 'Updated' : 'Added'} conductor ${condRecord.fullName} (${targetId})`
     );
     await hydrateAdminState();
-    syncStaffInviteToFirestore(saved);
-    return saved;
+    return condRecord;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `conductors/${targetId}`);
   }
-  setState((draft) => {
-    if (!existingId && draft.conductors.some((c) => c.id.toUpperCase() === id)) {
-      throw new Error(`Conductor ID ${id} already exists.`);
-    }
-    if (draft.drivers.some((d) => d.id.toUpperCase() === id)) {
-      throw new Error(`ID ${id} is already used by a driver.`);
-    }
-    assertUniqueStaffContact(draft, { email: condData.email, phone: condData.phone, excludeId: existingId });
-    const targetBusNum = normalizeBusNumber(condData.assignedBusNumber);
-    if (targetBusNum) {
-      const targetBus = draft.buses.find((b) => normalizeBusNumber(b.busNumber) === targetBusNum);
-      if (targetBus && targetBus.conductorId && targetBus.conductorId !== (existingId || id)) {
-        throw new Error(`Bus ${targetBus.busNumber} already has conductor ${targetBus.conductorId} assigned.`);
-      }
-    }
-    if (existingId) {
-      const idx = draft.conductors.findIndex((c) => c.id === existingId);
-      if (idx === -1) throw new Error('Conductor not found.');
-      const prevBusNum = normalizeBusNumber(draft.conductors[idx].assignedBusNumber);
-      if (prevBusNum && prevBusNum !== targetBusNum) {
-        const oldBus = draft.buses.find((b) => normalizeBusNumber(b.busNumber) === prevBusNum);
-        if (oldBus && oldBus.conductorId === existingId) oldBus.conductorId = '';
-      }
-      draft.conductors[idx] = { ...draft.conductors[idx], ...condData, assignedBusNumber: targetBusNum, id: existingId };
-      draft.activities.unshift({ id: generateId('ACT'), text: `Updated conductor ${condData.fullName} (${existingId})`, time: new Date().toISOString() });
-    } else {
-      draft.conductors.unshift({
-        id,
-        fullName: condData.fullName.trim(),
-        phone: condData.phone.trim(),
-        email: condData.email.trim(),
-        assignedBusNumber: targetBusNum,
-        status: condData.status || 'Active',
-        verificationStatus: condData.verificationStatus || 'Verified',
-      });
-      draft.activities.unshift({ id: generateId('ACT'), text: `Added conductor ${condData.fullName} (${id})`, time: new Date().toISOString() });
-    }
-    if (targetBusNum) {
-      const bus = draft.buses.find((b) => normalizeBusNumber(b.busNumber) === targetBusNum);
-      if (bus) bus.conductorId = existingId || id;
-    }
-    return draft;
-  });
 }
 
 export async function adminDeleteConductor(condId) {
-  if (isApiMode()) {
-    const existing = getState().conductors.find((c) => c.id === condId);
-    await requestJson(`/admin/conductors/${encodeURIComponent(condId)}`, {
-      method: 'DELETE',
-      auth: 'admin',
-    });
-    if (existing?.email) deleteStaffEmailFromFirestore(existing.email);
-    await hydrateAdminState();
-    return;
-  }
-  setState((draft) => {
-    const target = draft.conductors.find((c) => c.id === condId);
-    draft.conductors = draft.conductors.filter((c) => c.id !== condId);
-    draft.buses.forEach((b) => {
-      if (b.conductorId === condId) b.conductorId = '';
-    });
-    if (target) {
-      draft.activities.unshift({ id: generateId('ACT'), text: `Deleted conductor ${target.fullName} (${condId})`, time: new Date().toISOString() });
+  const s = getState();
+  const target = s.conductors.find((c) => c.id === condId);
+  if (!target) return;
+
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'conductors', condId));
+    if (target.email) {
+      batch.delete(doc(db, 'staffRoster', emailToKey(target.email)));
     }
-    return draft;
-  });
+    if (target.phone) {
+      const pKey = phoneToKey(target.phone);
+      if (pKey) batch.delete(doc(db, 'staffPhoneRoster', pKey));
+    }
+    s.buses.forEach((b) => {
+      if (b.conductorId === condId) {
+        batch.update(doc(db, 'buses', normalizeBusNumber(b.busNumber)), {
+          conductorId: '',
+          conductorSummary: null,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
+    await batch.commit();
+    await logActivityToFirestore(`Deleted conductor ${target.fullName} (${condId})`);
+    await hydrateAdminState();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `conductors/${condId}`);
+  }
 }
 
 export async function adminSaveRoute(routeData, existingId = null) {
-  if (isApiMode()) {
-    const saved = await requestJson(
-      existingId ? `/admin/routes/${encodeURIComponent(existingId)}` : '/admin/routes',
-      {
-        method: existingId ? 'PUT' : 'POST',
-        auth: 'admin',
-        body: JSON.stringify(routeData),
-      }
+  const targetId = existingId || generateId('RTE');
+  const routeRef = doc(db, 'routes', targetId);
+  let createdAtVal = serverTimestamp();
+
+  try {
+    if (existingId) {
+      const snap = await getDoc(routeRef);
+      if (!snap.exists()) throw new Error('Route not found.');
+      createdAtVal = snap.data().createdAt || serverTimestamp();
+    }
+    const routeRecord = {
+      id: targetId,
+      name: String(routeData.name || '').trim(),
+      origin: String(routeData.origin || '').trim(),
+      destination: String(routeData.destination || '').trim(),
+      distanceKm: Math.max(0, Number(routeData.distanceKm) || 0),
+      stops: Array.isArray(routeData.stops) ? routeData.stops : [],
+      createdAt: createdAtVal,
+      updatedAt: serverTimestamp(),
+    };
+    await setDoc(routeRef, routeRecord);
+    await logActivityToFirestore(
+      `${existingId ? 'Updated' : 'Created'} route ${routeRecord.name}`
     );
     await hydrateAdminState();
-    syncRouteToFirestore(saved);
-    return saved;
+    return routeRecord;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `routes/${targetId}`);
   }
-  setState((draft) => {
-    if (existingId) {
-      const idx = draft.routes.findIndex((r) => r.id === existingId);
-      if (idx === -1) throw new Error('Route not found.');
-      draft.routes[idx] = { ...draft.routes[idx], ...routeData, id: existingId };
-      draft.activities.unshift({ id: generateId('ACT'), text: `Updated route ${routeData.name}`, time: new Date().toISOString() });
-    } else {
-      draft.routes.unshift({
-        id: `route-${Date.now()}`,
-        name: routeData.name.trim(),
-        origin: routeData.origin.trim(),
-        destination: routeData.destination.trim(),
-        distanceKm: Number(routeData.distanceKm) || 0,
-        stops: routeData.stops || [],
-      });
-      draft.activities.unshift({ id: generateId('ACT'), text: `Created route ${routeData.name}`, time: new Date().toISOString() });
-    }
-    return draft;
-  });
 }
 
 export async function adminDeleteRoute(routeId) {
-  if (isApiMode()) {
-    await requestJson(`/admin/routes/${encodeURIComponent(routeId)}`, {
-      method: 'DELETE',
-      auth: 'admin',
+  const s = getState();
+  const target = s.routes.find((r) => r.id === routeId);
+
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'routes', routeId));
+    s.buses.forEach((b) => {
+      if (b.routeId === routeId) {
+        batch.update(doc(db, 'buses', normalizeBusNumber(b.busNumber)), {
+          routeId: '',
+          updatedAt: serverTimestamp(),
+        });
+      }
     });
-    await hydrateAdminState();
-    return;
-  }
-  setState((draft) => {
-    const target = draft.routes.find((r) => r.id === routeId);
-    draft.routes = draft.routes.filter((r) => r.id !== routeId);
-    draft.buses.forEach((b) => {
-      if (b.routeId === routeId) b.routeId = '';
-    });
+    await batch.commit();
     if (target) {
-      draft.activities.unshift({ id: generateId('ACT'), text: `Deleted route ${target.name}`, time: new Date().toISOString() });
+      await logActivityToFirestore(`Deleted route ${target.name}`);
     }
-    return draft;
-  });
+    await hydrateAdminState();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `routes/${routeId}`);
+  }
 }
 
 export async function adminToggleQr(busId, active) {
-  if (isApiMode()) {
-    const updated = await requestJson(`/admin/buses/${encodeURIComponent(busId)}/qr`, {
-      method: 'PATCH',
-      auth: 'admin',
-      body: JSON.stringify({ active }),
+  const s = getState();
+  const bus = s.buses.find((b) => b.id === busId);
+  if (!bus) return null;
+  const busNum = normalizeBusNumber(bus.busNumber);
+  const nextQr = typeof active === 'boolean' ? active : !bus.qrActive;
+
+  try {
+    await updateDoc(doc(db, 'buses', busNum), {
+      qrActive: nextQr,
+      updatedAt: serverTimestamp(),
     });
+    await logActivityToFirestore(
+      `${nextQr ? 'Activated' : 'Deactivated'} QR code for ${busNum}`
+    );
     await hydrateAdminState();
-    syncBusToFirestore(updated);
-    return updated;
+    return { ...bus, qrActive: nextQr };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `buses/${busNum}`);
   }
-  setState((draft) => {
-    const bus = draft.buses.find((b) => b.id === busId);
-    if (!bus) return draft;
-    bus.qrActive = typeof active === 'boolean' ? active : !bus.qrActive;
-    draft.activities.unshift({
-      id: generateId('ACT'),
-      text: `${bus.qrActive ? 'Activated' : 'Deactivated'} QR code for ${bus.busNumber}`,
-      time: new Date().toISOString(),
+}
+
+export async function adminSaveBusQrPhoto(busId, qrPhotoUrl) {
+  if (!getAdminSession()) throw new Error('Administrator authentication required.');
+  const s = getState();
+  const bus = s.buses.find((b) => b.id === busId);
+  if (!bus) throw new Error('Bus record not found.');
+  const busNum = normalizeBusNumber(bus.busNumber);
+  const cleanUrl = String(qrPhotoUrl || '').trim();
+
+  try {
+    await updateDoc(doc(db, 'buses', busNum), {
+      qrPhotoUrl: cleanUrl,
+      updatedAt: serverTimestamp(),
     });
-    return draft;
-  });
+    await logActivityToFirestore(
+      `${cleanUrl ? 'Updated' : 'Cleared'} QR photo for ${busNum}`
+    );
+    await hydrateAdminState();
+    return { ...bus, qrPhotoUrl: cleanUrl };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `buses/${busNum}`);
+  }
 }
 
 export async function adminSaveAssignment(assignmentData, existingId = null) {
@@ -1411,21 +2903,8 @@ export async function adminSaveAssignment(assignmentData, existingId = null) {
     throw new Error('End date cannot be earlier than start date.');
   }
 
-  if (isApiMode()) {
-    const saved = await requestJson(
-      existingId ? `/admin/assignments/${encodeURIComponent(existingId)}` : '/admin/assignments',
-      {
-        method: existingId ? 'PUT' : 'POST',
-        auth: 'admin',
-        body: JSON.stringify({ ...assignmentData, busNumber, startDate, endDate }),
-      }
-    );
-    await hydrateAdminState();
-    return saved;
-  }
-
   const s = getState();
-  const overlap = s.assignments.find((a) => {
+  const overlap = (s.assignments || []).find((a) => {
     if (a.id === existingId) return false;
     const datesOverlap = a.startDate <= endDate && a.endDate >= startDate;
     if (!datesOverlap) return false;
@@ -1434,62 +2913,526 @@ export async function adminSaveAssignment(assignmentData, existingId = null) {
     if (normalizeBusNumber(a.busNumber) === busNumber) return true;
     return false;
   });
+
   if (overlap) {
     if (normalizeBusNumber(overlap.busNumber) === busNumber) {
-      throw new Error(`Conflict: Bus ${busNumber} already has an active assignment from ${overlap.startDate} to ${overlap.endDate}.`);
+      throw new Error(
+        `Conflict: Bus ${busNumber} already has an active assignment from ${overlap.startDate} to ${overlap.endDate}.`
+      );
     }
     if (overlap.driverId === assignmentData.driverId) {
-      throw new Error(`Conflict: Driver ${assignmentData.driverId} is already assigned to ${overlap.busNumber} during those dates.`);
+      throw new Error(
+        `Conflict: Driver ${assignmentData.driverId} is already assigned to ${overlap.busNumber} during those dates.`
+      );
     }
-    throw new Error(`Conflict: Conductor ${assignmentData.conductorId} is already assigned to ${overlap.busNumber} during those dates.`);
+    throw new Error(
+      `Conflict: Conductor ${assignmentData.conductorId} is already assigned to ${overlap.busNumber} during those dates.`
+    );
   }
 
-  setState((draft) => {
-    const payload = {
-      id: existingId || generateId('ASN'),
-      busNumber,
-      driverId: assignmentData.driverId,
-      conductorId: assignmentData.conductorId,
-      startDate,
-      endDate,
-      notes: (assignmentData.notes || '').trim(),
-    };
-    if (existingId) {
-      const idx = draft.assignments.findIndex((a) => a.id === existingId);
-      if (idx !== -1) draft.assignments[idx] = payload;
-    } else {
-      draft.assignments.unshift(payload);
-    }
-    const bus = draft.buses.find((b) => normalizeBusNumber(b.busNumber) === busNumber);
+  const targetId = existingId || generateId('ASN');
+  const asnRef = doc(db, 'assignments', targetId);
+  let createdAtVal = serverTimestamp();
+  if (existingId) {
+    const snap = await getDoc(asnRef);
+    if (snap.exists()) createdAtVal = snap.data().createdAt || serverTimestamp();
+  }
+
+  const payload = {
+    id: targetId,
+    busNumber,
+    driverId: assignmentData.driverId || '',
+    conductorId: assignmentData.conductorId || '',
+    startDate,
+    endDate,
+    notes: String(assignmentData.notes || '').trim(),
+    createdAt: createdAtVal,
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(asnRef, payload);
+
+    const bus = s.buses.find((b) => normalizeBusNumber(b.busNumber) === busNumber);
+    const driver = s.drivers.find((d) => d.id === payload.driverId);
+    const cond = s.conductors.find((c) => c.id === payload.conductorId);
+
     if (bus) {
-      bus.driverId = payload.driverId;
-      bus.conductorId = payload.conductorId;
+      batch.update(doc(db, 'buses', busNumber), {
+        driverId: payload.driverId,
+        conductorId: payload.conductorId,
+        driverSummary: buildDriverSummary(driver),
+        conductorSummary: buildConductorSummary(cond),
+        updatedAt: serverTimestamp(),
+      });
     }
-    const driver = draft.drivers.find((d) => d.id === payload.driverId);
-    if (driver) driver.assignedBusNumber = busNumber;
-    const cond = draft.conductors.find((c) => c.id === payload.conductorId);
-    if (cond) cond.assignedBusNumber = busNumber;
-    draft.activities.unshift({
-      id: generateId('ACT'),
-      text: `${existingId ? 'Updated' : 'Created'} staff assignment for ${busNumber} (${startDate})`,
-      time: new Date().toISOString(),
-    });
-    return draft;
-  });
+    if (driver) {
+      batch.update(doc(db, 'drivers', driver.id), {
+        assignedBusNumber: busNumber,
+        updatedAt: serverTimestamp(),
+      });
+      if (driver.email) {
+        batch.update(doc(db, 'staffRoster', emailToKey(driver.email)), {
+          assignedBusNumber: busNumber,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      const dPhoneKey = phoneToKey(driver.phone);
+      if (dPhoneKey) {
+        const dpRef = doc(db, 'staffPhoneRoster', dPhoneKey);
+        const dpSnap = await getDoc(dpRef);
+        if (dpSnap.exists()) {
+          batch.update(dpRef, { assignedBusNumber: busNumber, updatedAt: serverTimestamp() });
+        }
+      }
+    }
+    if (cond) {
+      batch.update(doc(db, 'conductors', cond.id), {
+        assignedBusNumber: busNumber,
+        updatedAt: serverTimestamp(),
+      });
+      if (cond.email) {
+        batch.update(doc(db, 'staffRoster', emailToKey(cond.email)), {
+          assignedBusNumber: busNumber,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      const cPhoneKey = phoneToKey(cond.phone);
+      if (cPhoneKey) {
+        const cpRef = doc(db, 'staffPhoneRoster', cPhoneKey);
+        const cpSnap = await getDoc(cpRef);
+        if (cpSnap.exists()) {
+          batch.update(cpRef, { assignedBusNumber: busNumber, updatedAt: serverTimestamp() });
+        }
+      }
+    }
+
+    await batch.commit();
+    await logActivityToFirestore(
+      `${existingId ? 'Updated' : 'Created'} staff assignment for ${busNumber} (${startDate})`
+    );
+    await hydrateAdminState();
+    return payload;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `assignments/${targetId}`);
+  }
 }
 
 export async function adminDeleteAssignment(assignmentId) {
-  if (isApiMode()) {
-    await requestJson(`/admin/assignments/${encodeURIComponent(assignmentId)}`, {
-      method: 'DELETE',
-      auth: 'admin',
-    });
+  try {
+    await deleteDoc(doc(db, 'assignments', assignmentId));
+    await logActivityToFirestore(`Removed assignment ${assignmentId}`);
     await hydrateAdminState();
-    return;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `assignments/${assignmentId}`);
   }
+}
+
+/* ---------- 11. Concurrency-Safe Online Ticket Booking & Seat Locking ---------- */
+const VALID_SEAT_CODES = new Set(
+  Array.from({ length: 8 }, (_, r) => ['A', 'B', 'C', 'D'].map((c) => `${r + 1}${c}`)).flat()
+);
+
+export function computeSeatFare(bus, boardingStop = '', dropStop = '') {
+  const isPrivate = bus?.type === 'Private';
+  const baseFare = isPrivate ? 420 : 45;
+  const stops = bus?.route?.stops || [];
+  if (stops.length >= 2 && boardingStop && dropStop) {
+    const idx1 = stops.findIndex((s) => s.name === boardingStop);
+    const idx2 = stops.findIndex((s) => s.name === dropStop);
+    if (idx1 !== -1 && idx2 !== -1 && idx2 > idx1) {
+      const ratio = (idx2 - idx1) / Math.max(1, stops.length - 1);
+      const distKm = Number(bus?.route?.distanceKm || bus?.destinationProgress?.totalDistanceKm || 60);
+      if (isPrivate) {
+        return Math.max(180, Math.round((baseFare + distKm * 0.65 * ratio) / 10) * 10);
+      }
+      return Math.max(20, Math.round((20 + distKm * 1.2 * ratio) / 5) * 5);
+    }
+  }
+  return baseFare;
+}
+
+export async function fetchBusSeatLocks(busNumber, travelDate) {
+  const code = normalizeBusNumber(busNumber);
+  const dateStr = String(travelDate || todayISO()).trim();
+  if (!code || !dateStr) return [];
+
+  if (APP_CONFIG.MODE === 'firebase' && navigator.onLine) {
+    try {
+      const snap = await getDocs(
+        query(
+          collection(db, 'seatLocks'),
+          where('busNumber', '==', code),
+          where('travelDate', '==', dateStr),
+          where('status', '==', 'Booked')
+        )
+      );
+      return snap.docs.map(snapToObj);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, 'seatLocks');
+    }
+  }
+
+  const s = getState();
+  return (s.seatLocks || []).filter(
+    (l) => l.busNumber === code && l.travelDate === dateStr && l.status === 'Booked'
+  );
+}
+
+export async function fetchSeatLocksByDate(travelDate) {
+  const dateStr = String(travelDate || todayISO()).trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return [];
+
+  if (APP_CONFIG.MODE === 'firebase' && navigator.onLine) {
+    try {
+      const snap = await getDocs(
+        query(
+          collection(db, 'seatLocks'),
+          where('travelDate', '==', dateStr),
+          where('status', '==', 'Booked'),
+          limit(500)
+        )
+      );
+      return snap.docs.map(snapToObj);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, 'seatLocks');
+    }
+  }
+
+  const s = getState();
+  return (s.seatLocks || []).filter(
+    (l) => l.travelDate === dateStr && l.status === 'Booked'
+  );
+}
+
+export async function bookTicketAtomic({
+  busNumber,
+  travelDate,
+  boardingStop,
+  dropStop,
+  seatNumbers,
+  passengerName,
+  passengerPhone,
+  passengerEmail = '',
+  payment = null,
+  seatAttributes = null,
+}) {
+  const code = normalizeBusNumber(busNumber);
+  const dateStr = String(travelDate || todayISO()).trim();
+  const cleanSeats = Array.from(
+    new Set(
+      (Array.isArray(seatNumbers) ? seatNumbers : [])
+        .map((s) => String(s || '').trim().toUpperCase())
+        .filter((s) => VALID_SEAT_CODES.has(s))
+    )
+  ).sort((a, b) => {
+    const rA = parseInt(a, 10);
+    const rB = parseInt(b, 10);
+    if (rA !== rB) return rA - rB;
+    return a.localeCompare(b);
+  });
+
+  if (!code) throw new Error('Select a valid active bus.');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) throw new Error('Select a valid travel date.');
+  if (cleanSeats.length === 0 || cleanSeats.length > 4) {
+    throw new Error('Select between 1 and 4 available seats.');
+  }
+
+  const cleanName = String(passengerName || '').trim();
+  const cleanPhone = String(passengerPhone || '').trim();
+  const cleanEmail = String(passengerEmail || '').trim();
+  if (cleanName.length < 2) throw new Error('Enter passenger full name.');
+  if (cleanPhone.replace(/\D/g, '').length < 6) {
+    throw new Error('Enter a valid contact mobile number.');
+  }
+
+  const bus = getBusDetailsSync(code) || (await lookupBus(code));
+  if (!bus || bus.active === false) {
+    throw new Error(`Bus ${code} is not currently active for online booking.`);
+  }
+
+  const cleanBoarding = String(boardingStop || bus.origin).trim();
+  const cleanDrop = String(dropStop || bus.destination).trim();
+  const farePerSeat = computeSeatFare(bus, cleanBoarding, cleanDrop);
+  const totalFare = farePerSeat * cleanSeats.length;
+  const bookingPrefix = bus.type === 'Private' ? 'BKG-BK' : 'TKT-BK';
+  const bookingId = generateId(bookingPrefix);
+  const deviceId = getOrCreateDeviceId();
+  const nowIso = new Date().toISOString();
+
+  const resolvedPayment = payment && typeof payment === 'object' ? payment : null;
+  const resolvedSeatAttributes =
+    seatAttributes && typeof seatAttributes === 'object'
+      ? {
+          gender: seatAttributes.gender === 'female' ? 'female' : 'general',
+          isWomanSeat: Boolean(seatAttributes.isWomanSeat || seatAttributes.gender === 'female'),
+          category:
+            seatAttributes.category ||
+            (seatAttributes.isWomanSeat || seatAttributes.gender === 'female'
+              ? 'Woman Seat'
+              : 'General'),
+        }
+      : { isWomanSeat: false, gender: 'general', category: 'General' };
+  const bookingPayload = {
+    bookingId,
+    busNumber: code,
+    busType: bus.type || 'Government',
+    travelDate: dateStr,
+    departureTime: bus.departureTime || '08:00',
+    boardingStop: cleanBoarding,
+    dropStop: cleanDrop,
+    seatNumbers: cleanSeats,
+    seatCount: cleanSeats.length,
+    farePerSeat,
+    totalFare,
+    passengerName: cleanName,
+    passengerPhone: cleanPhone,
+    passengerEmail: cleanEmail || '',
+    deviceId,
+    ownerUid: auth.currentUser?.uid || null,
+    seatAttributes: resolvedSeatAttributes,
+    status: 'Confirmed',
+    bookedAt: nowIso,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (resolvedPayment?.paymentProvider && resolvedPayment?.paymentId) {
+    bookingPayload.paymentProvider = String(resolvedPayment.paymentProvider).slice(0, 24);
+    bookingPayload.paymentStatus = 'Paid';
+    bookingPayload.paymentId = String(resolvedPayment.paymentId).slice(0, 128);
+    bookingPayload.paymentOrderId = String(resolvedPayment.orderId || resolvedPayment.paymentId).slice(0, 128);
+    bookingPayload.paymentCurrency = String(resolvedPayment.currency || 'INR').slice(0, 8);
+    bookingPayload.paidAt = String(resolvedPayment.paidAt || nowIso).slice(0, 64);
+  }
+
+  if (APP_CONFIG.MODE === 'firebase' && navigator.onLine) {
+    try {
+      await runTransaction(db, async (tx) => {
+        const busRef = doc(db, 'buses', code);
+        const busSnap = await tx.get(busRef);
+        if (!busSnap.exists() || busSnap.data()?.active === false) {
+          throw new Error(`Bus ${code} is unavailable for booking.`);
+        }
+
+        const lockRefs = cleanSeats.map((seat) =>
+          doc(db, 'seatLocks', `${code}_${dateStr}_${seat}`)
+        );
+        const lockSnaps = await Promise.all(lockRefs.map((ref) => tx.get(ref)));
+
+        const conflicts = [];
+        lockSnaps.forEach((snap, idx) => {
+          if (snap.exists()) {
+            conflicts.push(cleanSeats[idx]);
+          }
+        });
+
+        if (conflicts.length > 0) {
+          const err = new Error(
+            `Seat ${conflicts.join(', ')} ${conflicts.length === 1 ? 'was' : 'were'} just booked by another passenger. Choose another seat.`
+          );
+          err.code = 'SEAT_CONFLICT';
+          err.conflictSeats = conflicts;
+          throw err;
+        }
+
+        const bookingRef = doc(db, 'ticketBookings', bookingId);
+        const lookupRef = doc(db, 'ticketLookups', bookingId);
+
+        tx.set(bookingRef, bookingPayload);
+        tx.set(lookupRef, {
+          ticketKey: bookingId,
+          busNumber: code,
+          sourceType: bus.type === 'Private' ? 'private' : 'govt',
+          active: true,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        cleanSeats.forEach((seat, idx) => {
+          const lockId = `${code}_${dateStr}_${seat}`;
+          tx.set(lockRefs[idx], {
+            lockId,
+            busNumber: code,
+            travelDate: dateStr,
+            seatNumber: seat,
+            bookingId,
+            status: 'Booked',
+            seatAttributes: resolvedSeatAttributes,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        });
+      });
+    } catch (error) {
+      if (error?.code === 'SEAT_CONFLICT' || /already|unavailable|just booked/i.test(error?.message || '')) {
+        throw error;
+      }
+      if (error?.code === 'aborted' || error?.code === 'failed-precondition') {
+        const conflictErr = new Error(
+          'Another passenger completed booking one of those seats at the same time. Please review available seats and retry.'
+        );
+        conflictErr.code = 'SEAT_CONFLICT';
+        throw conflictErr;
+      }
+      handleFirestoreError(error, OperationType.WRITE, `ticketBookings/${bookingId}`);
+    }
+  } else {
+    const s = getState();
+    const existingLocks = new Set(
+      (s.seatLocks || [])
+        .filter((l) => l.busNumber === code && l.travelDate === dateStr && l.status === 'Booked')
+        .map((l) => l.seatNumber)
+    );
+    const conflicts = cleanSeats.filter((seat) => existingLocks.has(seat));
+    if (conflicts.length > 0) {
+      const err = new Error(
+        `Seat ${conflicts.join(', ')} ${conflicts.length === 1 ? 'is' : 'are'} already booked.`
+      );
+      err.code = 'SEAT_CONFLICT';
+      err.conflictSeats = conflicts;
+      throw err;
+    }
+  }
+
+  const clientBooking = {
+    ...bookingPayload,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+
   setState((draft) => {
-    draft.assignments = draft.assignments.filter((a) => a.id !== assignmentId);
-    draft.activities.unshift({ id: generateId('ACT'), text: `Removed assignment ${assignmentId}`, time: new Date().toISOString() });
+    draft.ticketBookings = upsertByKey(draft.ticketBookings || [], clientBooking, 'bookingId');
+    draft.seatLocks = draft.seatLocks || [];
+    cleanSeats.forEach((seat) => {
+      const lockId = `${code}_${dateStr}_${seat}`;
+      draft.seatLocks = upsertByKey(
+        draft.seatLocks,
+        {
+          lockId,
+          busNumber: code,
+          travelDate: dateStr,
+          seatNumber: seat,
+          bookingId,
+          status: 'Booked',
+          seatAttributes: resolvedSeatAttributes,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+        'lockId'
+      );
+    });
+    if (bus.type === 'Private') {
+      draft.privateBookings = upsertByKey(
+        draft.privateBookings || [],
+        { busNumber: code, referenceId: bookingId, passengerName: cleanName },
+        'referenceId'
+      );
+    } else {
+      draft.govtTicketFeed = upsertByKey(
+        draft.govtTicketFeed || [],
+        { busNumber: code, ticketId: bookingId, passengerName: cleanName },
+        'ticketId'
+      );
+    }
     return draft;
   });
+
+  addSavedBooking(clientBooking);
+  savePassengerSession({
+    ticketNumber: bookingId,
+    busNumber: code,
+    busDisplayCode: bus.displayCode || code,
+    busType: bus.type || 'Government',
+    origin: bus.origin,
+    destination: bus.destination,
+    departureTime: bus.departureTime || '',
+    passengerName: cleanName,
+    travelDate: dateStr,
+    boardingStop: cleanBoarding,
+    dropStop: cleanDrop,
+    seatNumbers: cleanSeats,
+    farePerSeat,
+    totalFare,
+    sourceType: bus.type === 'Private' ? 'private' : 'govt',
+  });
+
+  return clientBooking;
+}
+
+export async function adminCancelTicketBooking(bookingId) {
+  if (!getAdminSession()) throw new Error('Administrator authentication required.');
+  const s = getState();
+  const target = (s.ticketBookings || []).find((b) => b.bookingId === bookingId);
+  if (!target) throw new Error('Booking record not found.');
+
+  const code = normalizeBusNumber(target.busNumber);
+  const dateStr = target.travelDate;
+  const seats = Array.isArray(target.seatNumbers) ? target.seatNumbers : [];
+
+  try {
+    if (target.paymentProvider && target.paymentId && target.paymentStatus === 'Paid') {
+      await fetch('/api/payments/refund', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          paymentProvider: target.paymentProvider,
+          paymentId: target.paymentId,
+        }),
+      }).catch(() => null);
+    }
+    const batch = writeBatch(db);
+    const updateData = {
+      status: 'Cancelled',
+      updatedAt: serverTimestamp(),
+    };
+    if (target.paymentStatus === 'Paid') {
+      updateData.paymentStatus = 'Refunded';
+    }
+    batch.update(doc(db, 'ticketBookings', bookingId), updateData);
+    seats.forEach((seat) => {
+      batch.delete(doc(db, 'seatLocks', `${code}_${dateStr}_${seat}`));
+    });
+    const lookupSnap = await getDoc(doc(db, 'ticketLookups', bookingId));
+    if (lookupSnap.exists()) {
+      batch.update(doc(db, 'ticketLookups', bookingId), {
+        active: false,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+    await logActivityToFirestore(
+      `Cancelled booking ${bookingId} on ${code} (released seat${seats.length === 1 ? '' : 's'} ${seats.join(', ')})`
+    );
+    await hydrateAdminState();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `ticketBookings/${bookingId}`);
+  }
+}
+
+export async function adminUpdateTicketBooking(bookingId, updates) {
+  if (!getAdminSession()) throw new Error('Administrator authentication required.');
+  const s = getState();
+  const target = (s.ticketBookings || []).find((b) => b.bookingId === bookingId);
+  if (!target) throw new Error('Booking record not found.');
+
+  const cleanName = String(updates.passengerName || target.passengerName).trim().slice(0, 120);
+  const cleanPhone = String(updates.passengerPhone || target.passengerPhone).trim().slice(0, 40);
+  const newFare = Number(updates.totalFare);
+  const totalFare = Number.isFinite(newFare) && newFare >= 0 ? newFare : target.totalFare;
+  const seatAttributes = updates.seatAttributes || target.seatAttributes || {};
+
+  try {
+    await updateDoc(doc(db, 'ticketBookings', bookingId), {
+      passengerName: cleanName,
+      passengerPhone: cleanPhone,
+      totalFare,
+      seatAttributes,
+      updatedAt: serverTimestamp(),
+    });
+    await logActivityToFirestore(`Updated ticket booking details for ${bookingId} (${cleanName})`);
+    await hydrateAdminState();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `ticketBookings/${bookingId}`);
+  }
 }

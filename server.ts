@@ -1,1767 +1,686 @@
-import http from 'http';
-import path from 'path';
+import dotenv from 'dotenv';
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
-import { Server as SocketIOServer } from 'socket.io';
+import type { Request, Response } from 'express';
+import { Resend } from 'resend';
 import { createServer as createViteServer } from 'vite';
-import {
-  attachOptionalSession,
-  hashPasswordScrypt,
-  requireAdmin,
-  requireStaffOrAdmin,
-  signSessionToken,
-  timingSafeStringMatch,
-  verifyFirebaseIdToken,
-  verifyPasswordScrypt,
-  type AuthedRequest,
-} from './server/auth.js';
-import {
-  getDb,
-  haversineKm,
-  maskPhone,
-  mutateDb,
-  normalizeBusNumber,
-  type BusRecord,
-  type DatabaseSchema,
-} from './server/storage.js';
 
+dotenv.config({ override: true });
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
-const BOOTSTRAPPED_ADMIN_EMAIL = 'suyambusanthosh02@gmail.com';
+const IS_PROD = process.env.NODE_ENV === 'production';
 
-function genId(prefix: string): string {
-  const now = new Date();
-  const y = String(now.getFullYear()).slice(-2);
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  const rand = Math.random().toString(36).slice(2, 6).toUpperCase();
-  return `${prefix}-${y}${m}${d}-${rand}`;
+interface PendingRazorpayOrder {
+  orderId: string;
+  amountInr: number;
+  amountPaise: number;
+  busNumber: string;
+  travelDate: string;
+  seatNumbers: string[];
+  createdAtMs: number;
 }
 
-function normalizeEmail(email: unknown): string {
-  return String(email || '').trim().toLowerCase();
-}
+const pendingOrders = new Map<string, PendingRazorpayOrder>();
 
-function normalizePhoneDigits(phone: unknown): string {
-  const digits = String(phone || '').replace(/\D/g, '');
-  return digits.length > 10 ? digits.slice(-10) : digits;
-}
-
-function assertUniqueStaffContact(
-  draft: DatabaseSchema,
-  { email, phone, excludeId = null }: { email?: string; phone?: string; excludeId?: string | null }
-): void {
-  const normEmail = normalizeEmail(email);
-  const normPhone = normalizePhoneDigits(phone);
-  const allStaff = [...draft.drivers, ...draft.conductors];
-
-  if (normEmail) {
-    const emailOwner = allStaff.find(
-      (s) => s.id !== excludeId && normalizeEmail(s.email) === normEmail
-    );
-    if (emailOwner) {
-      throw new Error(
-        `Email "${String(email).trim()}" is already registered to ${emailOwner.fullName} (${emailOwner.id}).`
-      );
-    }
-  }
-  if (normPhone) {
-    const phoneOwner = allStaff.find(
-      (s) => s.id !== excludeId && normalizePhoneDigits(s.phone) === normPhone
-    );
-    if (phoneOwner) {
-      throw new Error(
-        `Phone number "${String(phone).trim()}" is already registered to ${phoneOwner.fullName} (${phoneOwner.id}).`
-      );
+function pruneExpiredOrders() {
+  const cutoff = Date.now() - 30 * 60 * 1000;
+  for (const [key, value] of pendingOrders.entries()) {
+    if (value.createdAtMs < cutoff) {
+      pendingOrders.delete(key);
     }
   }
 }
 
-function enrichPublicBus(bus: BusRecord, db: DatabaseSchema) {
-  const route = db.routes.find((r) => r.id === bus.routeId) || null;
-  const driver = db.drivers.find((d) => d.id === bus.driverId) || null;
-  const conductor = db.conductors.find((c) => c.id === bus.conductorId) || null;
+function resolveRazorpayKeys(): { keyId: string; keySecret: string } {
+  const rawId = String(process.env.RAZORPAY_KEY_ID || '').trim();
+  const rawSecret = String(process.env.RAZORPAY_KEY_SECRET || '').trim();
+  if (!rawId || !rawSecret) {
+    return { keyId: rawId, keySecret: rawSecret };
+  }
+  const idLooksLikeKeyId = /^rzp_(test|live)_/i.test(rawId);
+  const secretLooksLikeKeyId = /^rzp_(test|live)_/i.test(rawSecret);
+  if (!idLooksLikeKeyId && secretLooksLikeKeyId) {
+    return { keyId: rawSecret, keySecret: rawId };
+  }
+  return { keyId: rawId, keySecret: rawSecret };
+}
+
+function getRazorpayConfigSummary() {
+  const { keyId, keySecret } = resolveRazorpayKeys();
+  const enabled = Boolean(keyId && keySecret);
+  const mode = keyId.startsWith('rzp_live_') ? 'live' : keyId ? 'test' : null;
 
   return {
-    ...bus,
-    route,
-    driver: driver
-      ? {
-          id: driver.id,
-          fullName: driver.fullName,
-          phone: maskPhone(driver.phone),
-          licenceStatus: driver.licenceStatus,
-          status: driver.status,
-        }
-      : null,
-    conductor: conductor
-      ? {
-          id: conductor.id,
-          fullName: conductor.fullName,
-          phone: maskPhone(conductor.phone),
-          verificationStatus: conductor.verificationStatus,
-          status: conductor.status,
-        }
-      : null,
+    currency: 'INR',
+    localhostReady: true,
+    razorpay: {
+      enabled,
+      keyId: enabled ? keyId : null,
+      mode,
+    },
   };
 }
 
-function verifyPassengerRefInDb(db: DatabaseSchema, busNumber: string, passengerRef: string) {
-  const code = normalizeBusNumber(busNumber);
-  const ref = String(passengerRef || '').trim().toUpperCase();
-  const bus = db.buses.find((b) => normalizeBusNumber(b.busNumber) === code);
-  if (!bus || !ref) {
-    return { status: 'Pending', source: 'Awaiting verification' };
+function validateBookingOrderBody(body: Record<string, unknown>) {
+  const amountInr = Number(body.amountInr);
+  if (!Number.isFinite(amountInr) || amountInr <= 0 || amountInr > 200000) {
+    throw new Error('Invalid ticket payment amount.');
   }
-  if (bus.type === 'Private') {
-    const match = db.privateBookings.find(
-      (b) => normalizeBusNumber(b.busNumber) === code && b.referenceId.toUpperCase() === ref
-    );
-    return match
-      ? { status: 'Verified', source: 'Private booking list (verified)' }
-      : { status: 'Not Verified', source: 'Not found in private booking list' };
+  const busNumber = String(body.busNumber || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '');
+  if (!busNumber || busNumber.length < 2 || busNumber.length > 32) {
+    throw new Error('Invalid bus number.');
   }
-  const ticketMatch = db.govtTicketFeed.find(
-    (t) => normalizeBusNumber(t.busNumber) === code && t.ticketId.toUpperCase() === ref
-  );
-  return ticketMatch
-    ? { status: 'Verified', source: 'Conductor ticket machine (verified)' }
-    : { status: 'Pending', source: 'Awaiting conductor ticket machine sync' };
+  const travelDate = String(body.travelDate || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(travelDate)) {
+    throw new Error('Invalid travel date.');
+  }
+  const rawSeats = Array.isArray(body.seatNumbers) ? body.seatNumbers : [];
+  const seatNumbers = rawSeats
+    .map((s) => String(s || '').trim().toUpperCase())
+    .filter((s) => /^[1-8][A-D]$/.test(s));
+  if (seatNumbers.length === 0 || seatNumbers.length > 4) {
+    throw new Error('Select between 1 and 4 valid seats.');
+  }
+  const passengerName = String(body.passengerName || '').trim().slice(0, 120);
+  const passengerPhone = String(body.passengerPhone || '').trim().slice(0, 40);
+  const passengerEmail = String(body.passengerEmail || '').trim().slice(0, 200);
+  const roundedInr = Math.round(amountInr);
+  return {
+    amountInr: roundedInr,
+    amountPaise: roundedInr * 100,
+    busNumber,
+    travelDate,
+    seatNumbers,
+    passengerName,
+    passengerPhone,
+    passengerEmail,
+  };
 }
 
-function reverifyMatchingRequests(
-  draft: DatabaseSchema,
-  busNumber: string,
-  refId: string,
-  sourceLabel: string
-) {
-  const code = normalizeBusNumber(busNumber);
-  const ref = String(refId || '').trim().toUpperCase();
-  const now = new Date().toISOString();
-  const updatedRequests: DatabaseSchema['extraTimeRequests'] = [];
+function isSafeExternalId(val: string): boolean {
+  return /^[a-zA-Z0-9_-]{4,128}$/.test(val);
+}
 
-  draft.extraTimeRequests.forEach((req) => {
-    if (
-      normalizeBusNumber(req.busNumber) === code &&
-      String(req.passengerRef || '').trim().toUpperCase() === ref &&
-      req.verificationStatus !== 'Verified'
-    ) {
-      req.verificationStatus = 'Verified';
-      req.verificationSource = sourceLabel;
-      req.history = req.history || [];
-      req.history.push({
-        status: req.status,
-        time: now,
-        note: `Automatically verified via ${sourceLabel}.`,
+/* ---------- Resend Email Helpers (Server-Side Only) ---------- */
+const emailRateBuckets = new Map<string, number[]>();
+const sentBookingReceipts = new Map<string, number>();
+
+function checkEmailRateLimit(bucketKey: string, maxRequests = 5, windowMs = 60_000): boolean {
+  const now = Date.now();
+  const prev = emailRateBuckets.get(bucketKey) || [];
+  const active = prev.filter((ts) => now - ts < windowMs);
+  if (active.length >= maxRequests) {
+    emailRateBuckets.set(bucketKey, active);
+    return false;
+  }
+  active.push(now);
+  emailRateBuckets.set(bucketKey, active);
+  if (emailRateBuckets.size > 1000) {
+    for (const [k, list] of emailRateBuckets.entries()) {
+      const kept = list.filter((ts) => now - ts < windowMs);
+      if (kept.length === 0) emailRateBuckets.delete(k);
+      else emailRateBuckets.set(k, kept);
+    }
+  }
+  return true;
+}
+
+function getClientIpKey(req: Request): string {
+  const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  return forwarded || req.ip || 'unknown';
+}
+
+function escapeEmailHtml(val: unknown): string {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizeHeaderLine(val: unknown, maxLen = 140): string {
+  return String(val ?? '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function isValidEmailAddress(val: string): boolean {
+  if (!val || val.length > 200) return false;
+  return /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(val);
+}
+
+function getResendConfig() {
+  const apiKey = String(process.env.RESEND_API_KEY || '').trim();
+  const fromEmail =
+    sanitizeHeaderLine(process.env.RESEND_FROM_EMAIL || '', 200) ||
+    'Go Route <onboarding@resend.dev>';
+  const rawAdminEmail = String(process.env.RESEND_ADMIN_EMAIL || '').trim();
+  const adminEmail = isValidEmailAddress(rawAdminEmail) ? rawAdminEmail : '';
+  return {
+    enabled: Boolean(apiKey),
+    apiKey,
+    fromEmail,
+    adminEmail,
+  };
+}
+
+function buildGoRouteEmailFrame(title: string, bodyHtml: string): string {
+  return `
+    <div style="font-family:Inter,Arial,sans-serif;background:#f4f7fb;padding:24px;color:#1b2638;">
+      <div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #d9e2ec;border-radius:12px;overflow:hidden;">
+        <div style="background:#17365d;color:#ffffff;padding:18px 24px;">
+          <div style="font-size:18px;font-weight:700;letter-spacing:0.2px;">Go Route</div>
+          <div style="font-size:12px;opacity:0.85;margin-top:2px;">Smart Bus Tracking &amp; Passenger Assistance</div>
+        </div>
+        <div style="padding:24px;">
+          <h1 style="margin:0 0 12px;font-size:18px;color:#17365d;">${escapeEmailHtml(title)}</h1>
+          ${bodyHtml}
+        </div>
+        <div style="padding:14px 24px;background:#f8fafc;border-top:1px solid #e5ecf3;font-size:12px;color:#5c6b7a;">
+          Sent by Go Route · Do not reply with sensitive payment details.
+        </div>
+      </div>
+    </div>
+  `.trim();
+}
+
+async function bootstrap() {
+  const app = express();
+  app.use(express.json({ limit: '1mb' }));
+
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({ ok: true, mode: IS_PROD ? 'production' : 'development', port: PORT });
+  });
+
+  app.get('/api/payments/config', (_req: Request, res: Response) => {
+    res.json(getRazorpayConfigSummary());
+  });
+
+  /* ---------- Razorpay Order Creation ---------- */
+  app.post('/api/payments/razorpay/order', async (req: Request, res: Response) => {
+    try {
+      const { keyId, keySecret } = resolveRazorpayKeys();
+      if (!keyId || !keySecret) {
+        res.status(503).json({
+          error:
+            'Razorpay keys are not set in .env on localhost (RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET).',
+        });
+        return;
+      }
+
+      const orderInput = validateBookingOrderBody((req.body || {}) as Record<string, unknown>);
+      const receipt = `GR_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+      const authHeader = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
+
+      const upstream = await fetch('https://api.razorpay.com/v1/orders', {
+        method: 'POST',
+        headers: {
+          Authorization: `Basic ${authHeader}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          amount: orderInput.amountPaise,
+          currency: 'INR',
+          receipt,
+          notes: {
+            busNumber: orderInput.busNumber,
+            travelDate: orderInput.travelDate,
+            seats: orderInput.seatNumbers.join(','),
+          },
+        }),
       });
-      updatedRequests.push(req);
+
+      const data = (await upstream.json()) as {
+        id?: string;
+        amount?: number;
+        currency?: string;
+        error?: { description?: string };
+      };
+      if (!upstream.ok || !data.id) {
+        res.status(upstream.status >= 400 ? upstream.status : 502).json({
+          error: data.error?.description || 'Failed to create Razorpay order.',
+        });
+        return;
+      }
+
+      pruneExpiredOrders();
+      pendingOrders.set(data.id, {
+        orderId: data.id,
+        amountInr: orderInput.amountInr,
+        amountPaise: orderInput.amountPaise,
+        busNumber: orderInput.busNumber,
+        travelDate: orderInput.travelDate,
+        seatNumbers: orderInput.seatNumbers,
+        createdAtMs: Date.now(),
+      });
+
+      res.json({
+        orderId: data.id,
+        amount: orderInput.amountInr,
+        amountPaise: data.amount ?? orderInput.amountPaise,
+        currency: data.currency || 'INR',
+        keyId,
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid Razorpay request.' });
     }
   });
-  return updatedRequests;
-}
 
-async function startServer() {
-  const app = express();
-  app.set('trust proxy', 1);
-  app.use(express.json({ limit: '512kb' }));
+  /* ---------- Razorpay HMAC-SHA256 Signature & Payment Verification ---------- */
+  app.post('/api/payments/razorpay/verify', async (req: Request, res: Response) => {
+    try {
+      const { keyId, keySecret } = resolveRazorpayKeys();
+      if (!keyId || !keySecret) {
+        res.status(503).json({ error: 'Razorpay is not configured on this server.' });
+        return;
+      }
 
-  const httpServer = http.createServer(app);
-  const io = new SocketIOServer(httpServer, {
-    cors: { origin: false },
+      const body = (req.body || {}) as Record<string, unknown>;
+      const orderId = String(body.razorpay_order_id || '').trim();
+      const paymentId = String(body.razorpay_payment_id || '').trim();
+      const signature = String(body.razorpay_signature || '').trim();
+
+      if (
+        !isSafeExternalId(orderId) ||
+        !isSafeExternalId(paymentId) ||
+        !/^[a-f0-9]{64}$/i.test(signature)
+      ) {
+        res.status(400).json({ error: 'Invalid Razorpay payment signature payload.' });
+        return;
+      }
+
+      const expectedSig = crypto
+        .createHmac('sha256', keySecret)
+        .update(`${orderId}|${paymentId}`)
+        .digest('hex');
+
+      const sigBuf = Buffer.from(signature.toLowerCase(), 'utf8');
+      const expBuf = Buffer.from(expectedSig.toLowerCase(), 'utf8');
+      if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+        res.status(400).json({ error: 'Razorpay payment signature verification failed.' });
+        return;
+      }
+
+      const expected = pendingOrders.get(orderId);
+      const authHeader = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
+      const payRes = await fetch(
+        `https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}`,
+        {
+          headers: { Authorization: `Basic ${authHeader}` },
+        }
+      );
+      if (payRes.ok) {
+        const payData = (await payRes.json()) as {
+          status?: string;
+          amount?: number;
+          order_id?: string;
+        };
+        if (payData.order_id && payData.order_id !== orderId) {
+          res.status(400).json({ error: 'Payment does not match the created Razorpay order.' });
+          return;
+        }
+        if (payData.status && !['captured', 'authorized'].includes(payData.status)) {
+          res.status(400).json({ error: `Razorpay payment status is ${payData.status}.` });
+          return;
+        }
+        if (expected && typeof payData.amount === 'number' && payData.amount < expected.amountPaise) {
+          res.status(400).json({ error: 'Paid amount is less than expected ticket fare.' });
+          return;
+        }
+      }
+
+      pendingOrders.delete(orderId);
+      res.json({
+        verified: true,
+        paymentProvider: 'razorpay',
+        paymentId,
+        orderId,
+        amountInr: expected?.amountInr ?? null,
+        currency: 'INR',
+        paidAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to verify Razorpay payment.',
+      });
+    }
   });
 
-  io.on('connection', (socket) => {
-    socket.join('public:fleet');
+  /* ---------- Automatic Razorpay Refund on Seat Conflict or Admin Cancellation ---------- */
+  app.post('/api/payments/refund', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const paymentId = String(body.paymentId || '').trim();
+      if (!isSafeExternalId(paymentId)) {
+        res.status(400).json({ error: 'Invalid Razorpay paymentId for refund.' });
+        return;
+      }
 
-    socket.on('join:bus', (busNumber: unknown) => {
-      const code = normalizeBusNumber(busNumber);
-      if (code) socket.join(`bus:${code}`);
-    });
+      const { keyId, keySecret } = resolveRazorpayKeys();
+      if (!keyId || !keySecret) {
+        res.status(503).json({ error: 'Razorpay is not configured for refunds.' });
+        return;
+      }
 
-    socket.on('leave:bus', (busNumber: unknown) => {
-      const code = normalizeBusNumber(busNumber);
-      if (code) socket.leave(`bus:${code}`);
-    });
+      const authHeader = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
+      const up = await fetch(
+        `https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}/refund`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Basic ${authHeader}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ notes: { reason: 'Seat conflict or booking cancellation' } }),
+        }
+      );
+      const data = (await up.json()) as { id?: string; error?: { description?: string } };
+      if (!up.ok) {
+        res.status(400).json({ error: data.error?.description || 'Razorpay refund failed.' });
+        return;
+      }
 
-    socket.on('join:staff', () => {
-      socket.join('staff:portal');
-    });
+      res.json({ refunded: true, paymentProvider: 'razorpay', refundId: data.id || paymentId });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Refund error.' });
+    }
+  });
 
-    socket.on('join:admin', () => {
-      socket.join('admin:portal');
+  /* ---------- Resend Email Delivery Endpoints (Server-Templated, Rate-Limited) ---------- */
+  app.get('/api/email/config', (_req: Request, res: Response) => {
+    const cfg = getResendConfig();
+    res.json({
+      provider: 'resend',
+      enabled: cfg.enabled,
+      fromConfigured: Boolean(cfg.fromEmail),
+      adminAlertsConfigured: Boolean(cfg.adminEmail),
     });
   });
 
-  const emitPublicFleet = () => {
-    const db = getDb();
-    io.to('public:fleet').emit('fleet:updated', {
-      buses: db.buses.map((b) => enrichPublicBus(b, db)),
-      routes: db.routes,
-    });
-  };
+  app.post('/api/email/booking-confirmation', async (req: Request, res: Response) => {
+    try {
+      const cfg = getResendConfig();
+      if (!cfg.enabled) {
+        res.status(503).json({
+          sent: false,
+          error: 'Email service is not configured yet (set RESEND_API_KEY in .env).',
+        });
+        return;
+      }
+      const ipKey = `booking:${getClientIpKey(req)}`;
+      if (!checkEmailRateLimit(ipKey, 6, 60_000)) {
+        res.status(429).json({ sent: false, error: 'Too many email requests. Please try again shortly.' });
+        return;
+      }
 
-  /* ---------- Health ---------- */
-  app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, service: 'goroute-backend', timestamp: new Date().toISOString() });
-  });
-
-  /* ---------- Public Fleet & Bus Lookup ---------- */
-  app.get('/api/state/public', attachOptionalSession, (req: AuthedRequest, res) => {
-    const db = getDb();
-    const deviceId = String(req.headers['x-device-id'] || '').trim();
-    const isStaff = Boolean(req.session && ['Admin', 'Driver', 'Conductor'].includes(req.session.role));
-
-    const extraTimeRequests = isStaff
-      ? db.extraTimeRequests
-      : deviceId
-        ? db.extraTimeRequests.filter((r) => r.deviceId === deviceId)
+      const body = (req.body || {}) as Record<string, unknown>;
+      const passengerEmail = String(body.passengerEmail || '').trim();
+      const bookingId = String(body.bookingId || '').trim().toUpperCase();
+      const busNumber = sanitizeHeaderLine(body.busNumber, 32);
+      const travelDate = String(body.travelDate || '').trim();
+      const boardingStop = sanitizeHeaderLine(body.boardingStop, 120);
+      const dropStop = sanitizeHeaderLine(body.dropStop, 120);
+      const passengerName = sanitizeHeaderLine(body.passengerName, 120);
+      const paymentId = sanitizeHeaderLine(body.paymentId, 128);
+      const departureTime = sanitizeHeaderLine(body.departureTime, 24);
+      const totalFare = Number(body.totalFare);
+      const seatNumbers = Array.isArray(body.seatNumbers)
+        ? body.seatNumbers
+            .map((s) => String(s || '').trim().toUpperCase())
+            .filter((s) => /^[1-8][A-D]$/.test(s))
         : [];
 
-    res.json({
-      buses: db.buses.map((b) => enrichPublicBus(b, db)),
-      routes: db.routes,
-      extraTimeRequests,
-    });
-  });
-
-  app.get('/api/buses/:busNumber', (req, res) => {
-    const code = normalizeBusNumber(req.params.busNumber);
-    if (!code) {
-      res.status(400).json({ message: 'Please enter a valid bus number.' });
-      return;
-    }
-    const db = getDb();
-    const bus = db.buses.find(
-      (b) => normalizeBusNumber(b.busNumber) === code || normalizeBusNumber(b.displayCode) === code
-    );
-    if (!bus) {
-      res.status(404).json({ message: `No bus found matching "${code}".` });
-      return;
-    }
-    res.json(enrichPublicBus(bus, db));
-  });
-
-  app.get('/api/routes/:routeId', (req, res) => {
-    const db = getDb();
-    const route = db.routes.find((r) => r.id === req.params.routeId);
-    if (!route) {
-      res.status(404).json({ message: 'Route not found.' });
-      return;
-    }
-    res.json(route);
-  });
-
-  app.get('/api/buses/:busNumber/location', (req, res) => {
-    const code = normalizeBusNumber(req.params.busNumber);
-    const db = getDb();
-    const bus = db.buses.find(
-      (b) => normalizeBusNumber(b.busNumber) === code || normalizeBusNumber(b.displayCode) === code
-    );
-    if (!bus) {
-      res.status(404).json({ message: 'Bus not found.' });
-      return;
-    }
-    const loc = structuredClone(bus.location);
-    if (loc.status === 'live' && loc.lastUpdated) {
-      const ageMs = Date.now() - new Date(loc.lastUpdated).getTime();
-      if (ageMs > 10 * 60 * 1000) {
-        loc.status = 'stale';
+      if (
+        !isValidEmailAddress(passengerEmail) ||
+        !isSafeExternalId(bookingId) ||
+        !busNumber ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(travelDate) ||
+        seatNumbers.length === 0 ||
+        !Number.isFinite(totalFare) ||
+        totalFare <= 0
+      ) {
+        res.status(400).json({ sent: false, error: 'Invalid booking confirmation email details.' });
+        return;
       }
-    }
-    res.json(loc);
-  });
 
-  /* ---------- Live GPS Broadcast (Browser Geolocation API -> Staff/Driver Device) ---------- */
-  app.post('/api/buses/:busNumber/location', requireStaffOrAdmin, (req: AuthedRequest, res) => {
-    const code = normalizeBusNumber(req.params.busNumber);
-    const lat = Number(req.body?.lat);
-    const lng = Number(req.body?.lng);
-    const accuracy = req.body?.accuracy != null ? Number(req.body.accuracy) : null;
-    const currentLabel = String(req.body?.currentLabel || '').trim().slice(0, 180);
-
-    if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180) {
-      res.status(400).json({ message: 'Valid latitude and longitude coordinates are required.' });
-      return;
-    }
-
-    try {
-      const now = new Date().toISOString();
-      const result = mutateDb((draft) => {
-        const bus = draft.buses.find(
-          (b) => normalizeBusNumber(b.busNumber) === code || normalizeBusNumber(b.displayCode) === code
-        );
-        if (!bus) {
-          throw new Error(`Bus "${code}" not found.`);
+      const now = Date.now();
+      if (sentBookingReceipts.size > 5000) {
+        for (const [k, ts] of sentBookingReceipts.entries()) {
+          if (now - ts > 24 * 60 * 60 * 1000) sentBookingReceipts.delete(k);
         }
+      }
+      if (sentBookingReceipts.has(bookingId)) {
+        res.json({ sent: true, duplicate: true });
+        return;
+      }
 
-        const route = draft.routes.find((r) => r.id === bus.routeId);
-        let nextStopDist: number | null = null;
-        let nextStopEta: number | null = null;
-        let label = currentLabel;
-
-        if (route && route.stops.length > 0) {
-          const targetStop =
-            route.stops.find((st) => st.state === 'current' || st.state === 'upcoming') ||
-            route.stops[route.stops.length - 1];
-          if (typeof targetStop.lat === 'number' && typeof targetStop.lng === 'number') {
-            const km = haversineKm(lat, lng, targetStop.lat, targetStop.lng);
-            nextStopDist = Math.round(km * 10) / 10;
-            nextStopEta = Math.max(1, Math.round((km / 28) * 60));
-            if (!label) {
-              label = `GPS active (${nextStopDist} km to ${targetStop.name})`;
+      const resend = new Resend(cfg.apiKey);
+      const subject = sanitizeHeaderLine(`Go Route Ticket Confirmed — ${bookingId}`);
+      const html = buildGoRouteEmailFrame(
+        'Your ticket is confirmed',
+        `
+          <p style="margin:0 0 16px;font-size:14px;line-height:1.5;">
+            Hello ${escapeEmailHtml(passengerName || 'Passenger')}, your seat reservation on Go Route is confirmed.
+          </p>
+          <table style="width:100%;border-collapse:collapse;font-size:13px;margin-bottom:16px;">
+            <tr><td style="padding:8px 0;color:#5c6b7a;border-bottom:1px solid #edf2f7;">Ticket / Reference ID</td><td style="padding:8px 0;font-weight:700;text-align:right;border-bottom:1px solid #edf2f7;font-family:monospace;">${escapeEmailHtml(bookingId)}</td></tr>
+            <tr><td style="padding:8px 0;color:#5c6b7a;border-bottom:1px solid #edf2f7;">Bus Number</td><td style="padding:8px 0;font-weight:600;text-align:right;border-bottom:1px solid #edf2f7;">${escapeEmailHtml(busNumber)}</td></tr>
+            <tr><td style="padding:8px 0;color:#5c6b7a;border-bottom:1px solid #edf2f7;">Travel Date</td><td style="padding:8px 0;font-weight:600;text-align:right;border-bottom:1px solid #edf2f7;">${escapeEmailHtml(travelDate)}${departureTime ? ` · ${escapeEmailHtml(departureTime)}` : ''}</td></tr>
+            <tr><td style="padding:8px 0;color:#5c6b7a;border-bottom:1px solid #edf2f7;">Route</td><td style="padding:8px 0;font-weight:600;text-align:right;border-bottom:1px solid #edf2f7;">${escapeEmailHtml(boardingStop)} → ${escapeEmailHtml(dropStop)}</td></tr>
+            <tr><td style="padding:8px 0;color:#5c6b7a;border-bottom:1px solid #edf2f7;">Seat(s)</td><td style="padding:8px 0;font-weight:700;text-align:right;border-bottom:1px solid #edf2f7;font-family:monospace;">${escapeEmailHtml(seatNumbers.join(', '))}</td></tr>
+            <tr><td style="padding:8px 0;color:#5c6b7a;border-bottom:1px solid #edf2f7;">Total Paid</td><td style="padding:8px 0;font-weight:700;text-align:right;border-bottom:1px solid #edf2f7;">₹${escapeEmailHtml(Math.round(totalFare))}</td></tr>
+            ${
+              paymentId
+                ? `<tr><td style="padding:8px 0;color:#5c6b7a;">Payment Reference</td><td style="padding:8px 0;text-align:right;font-family:monospace;">${escapeEmailHtml(paymentId)}</td></tr>`
+                : ''
             }
-          }
-          const finalStop = route.stops[route.stops.length - 1];
-          if (
-            bus.type === 'Private' &&
-            bus.destinationProgress &&
-            typeof finalStop?.lat === 'number' &&
-            typeof finalStop?.lng === 'number'
-          ) {
-            const remKm = Math.round(haversineKm(lat, lng, finalStop.lat, finalStop.lng));
-            bus.destinationProgress.remainingDistanceKm = remKm;
-            const etaDate = new Date(Date.now() + Math.max(5, Math.round((remKm / 48) * 60)) * 60000);
-            bus.destinationProgress.eta = etaDate.toTimeString().slice(0, 5);
-          }
-        }
+          </table>
+          <p style="margin:0;font-size:13px;color:#5c6b7a;line-height:1.5;">
+            Keep Ticket ID <strong>${escapeEmailHtml(bookingId)}</strong> handy to sign in on Go Route for live bus tracking, extra-time requests, and emergency assistance.
+          </p>
+        `
+      );
+      const text = [
+        'Go Route — Ticket Confirmed',
+        `Ticket ID: ${bookingId}`,
+        `Bus: ${busNumber}`,
+        `Date: ${travelDate}${departureTime ? ` ${departureTime}` : ''}`,
+        `Route: ${boardingStop} -> ${dropStop}`,
+        `Seats: ${seatNumbers.join(', ')}`,
+        `Total Paid: INR ${Math.round(totalFare)}`,
+        paymentId ? `Payment Ref: ${paymentId}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
 
-        bus.location = {
-          status: 'live',
-          lat,
-          lng,
-          accuracy,
-          currentLabel: label || `Live GPS (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
-          lastUpdated: now,
-          nextStopDistanceKm: nextStopDist,
-          nextStopEtaMin: nextStopEta,
-        };
-
-        draft.locationRecords.unshift({
-          id: genId('LOC'),
-          busNumber: bus.busNumber,
-          lat,
-          lng,
-          accuracy,
-          reportedBy: req.session?.sub || 'Staff',
-          timestamp: now,
-        });
-        draft.locationRecords = draft.locationRecords.slice(0, 200);
-
-        draft.activities.unshift({
-          id: genId('ACT'),
-          text: `Live GPS ping received for ${bus.busNumber} by ${req.session?.name || req.session?.sub}`,
-          time: now,
-        });
-        draft.activities = draft.activities.slice(0, 40);
-
-        return { busNumber: bus.busNumber, location: bus.location, destinationProgress: bus.destinationProgress };
+      const { data, error } = await resend.emails.send({
+        from: cfg.fromEmail,
+        to: [passengerEmail],
+        subject,
+        html,
+        text,
       });
 
-      io.to(`bus:${result.busNumber}`).to('public:fleet').to('staff:portal').emit('bus:location', result);
-      res.json(result.location);
-    } catch (err) {
-      res.status(404).json({ message: err instanceof Error ? err.message : 'Unable to update location.' });
-    }
-  });
-
-  /* ---------- Passenger Verification & Requests ---------- */
-  app.post('/api/verify/passenger', (req, res) => {
-    const busNumber = normalizeBusNumber(req.body?.bus_number || req.body?.busNumber);
-    const passengerRef = String(req.body?.passenger_ref || req.body?.passengerRef || '').trim().toUpperCase();
-    res.json(verifyPassengerRefInDb(getDb(), busNumber, passengerRef));
-  });
-
-  app.get('/api/requests/extra-time', attachOptionalSession, (req: AuthedRequest, res) => {
-    const db = getDb();
-    const isStaff = Boolean(req.session && ['Admin', 'Driver', 'Conductor'].includes(req.session.role));
-    if (isStaff) {
-      res.json(db.extraTimeRequests);
-      return;
-    }
-    const deviceId = String(req.headers['x-device-id'] || '').trim();
-    const busFilter = req.query.busNumber ? normalizeBusNumber(req.query.busNumber) : '';
-    const list = db.extraTimeRequests.filter(
-      (r) => r.deviceId === deviceId && (!busFilter || normalizeBusNumber(r.busNumber) === busFilter)
-    );
-    res.json(list);
-  });
-
-  app.post('/api/requests/extra-time', (req, res) => {
-    const busNumber = normalizeBusNumber(req.body?.busNumber || req.body?.bus_number);
-    const passengerName = String(req.body?.passengerName || '').trim().slice(0, 120);
-    const passengerRef = String(req.body?.passengerRef || '').trim().toUpperCase().slice(0, 64);
-    const reason = String(req.body?.reason || '').trim().slice(0, 500);
-    const minutesRequested = Math.min(60, Math.max(1, Number(req.body?.minutesRequested) || 5));
-    const deviceId = String(req.body?.device_id || req.headers['x-device-id'] || 'DEV-WEB').trim().slice(0, 128);
-    const tripCode = String(req.body?.tripCode || 'Scheduled Trip').trim().slice(0, 40);
-
-    if (!busNumber || passengerName.length < 2 || passengerRef.length < 3 || reason.length < 5) {
-      res.status(400).json({ message: 'Valid bus number, passenger name, reference, and reason are required.' });
-      return;
-    }
-
-    const db = getDb();
-    const busExists = db.buses.some((b) => normalizeBusNumber(b.busNumber) === busNumber);
-    if (!busExists) {
-      res.status(404).json({ message: `Bus ${busNumber} was not found.` });
-      return;
-    }
-
-    const verification = verifyPassengerRefInDb(db, busNumber, passengerRef);
-    const now = new Date().toISOString();
-    const requestId = genId('REQ');
-
-    const record = mutateDb((draft) => {
-      const rec = {
-        requestId,
-        deviceId,
-        passengerRef,
-        passengerName,
-        busNumber,
-        tripCode,
-        reason,
-        minutesRequested,
-        status: 'Pending' as const,
-        verificationStatus: verification.status,
-        verificationSource: verification.source,
-        submittedAt: now,
-        decidedAt: null,
-        decidedBy: null,
-        staffNote: '',
-        history: [{ status: 'Pending', time: now, note: 'Request submitted by passenger.' }],
-      };
-      draft.extraTimeRequests.unshift(rec);
-      draft.activities.unshift({
-        id: genId('ACT'),
-        text: `New extra-time request ${requestId} submitted for ${busNumber}`,
-        time: now,
-      });
-      draft.activities = draft.activities.slice(0, 40);
-      return rec;
-    });
-
-    io.to('staff:portal').to(`bus:${busNumber}`).emit('request:created', record);
-    res.status(201).json(record);
-  });
-
-  app.get('/api/requests/:requestId', (req, res) => {
-    const id = String(req.params.requestId || '').trim().toUpperCase();
-    const db = getDb();
-    const match = db.extraTimeRequests.find((r) => r.requestId.toUpperCase() === id);
-    if (!match) {
-      res.status(404).json({ message: `Request ${id} not found.` });
-      return;
-    }
-    res.json(match);
-  });
-
-  app.patch('/api/requests/extra-time/:requestId/status', requireStaffOrAdmin, (req: AuthedRequest, res) => {
-    const id = String(req.params.requestId || '').trim();
-    const status = String(req.body?.status || '').trim();
-    const staffNote = String(req.body?.staff_note ?? req.body?.staffNote ?? '').trim().slice(0, 500);
-
-    if (!['Acknowledged', 'Approved', 'Declined'].includes(status)) {
-      res.status(400).json({ message: 'Invalid status value.' });
-      return;
-    }
-
-    const actor = req.session ? `${req.session.name} (${req.session.sub})` : 'Bus Staff';
-    const now = new Date().toISOString();
-
-    const updated = mutateDb((draft) => {
-      const target = draft.extraTimeRequests.find((r) => r.requestId === id);
-      if (!target) return null;
-      target.status = status as 'Acknowledged' | 'Approved' | 'Declined';
-      target.decidedAt = now;
-      target.decidedBy = actor;
-      target.staffNote = staffNote;
-      target.history = target.history || [];
-      target.history.push({
-        status,
-        time: now,
-        note: staffNote || `Marked ${status} by ${actor}.`,
-      });
-      draft.activities.unshift({
-        id: genId('ACT'),
-        text: `${actor} marked extra-time request ${id} as ${status}`,
-        time: now,
-      });
-      draft.activities = draft.activities.slice(0, 40);
-      return target;
-    });
-
-    if (!updated) {
-      res.status(404).json({ message: 'Request not found.' });
-      return;
-    }
-
-    io.to('staff:portal').to(`bus:${updated.busNumber}`).to('public:fleet').emit('request:updated', updated);
-    res.json(updated);
-  });
-
-  /* ---------- Emergency Reports ---------- */
-  app.get('/api/emergencies', requireStaffOrAdmin, (_req, res) => {
-    res.json(getDb().emergencyReports);
-  });
-
-  app.post('/api/emergencies', (req, res) => {
-    const busNumber = normalizeBusNumber(req.body?.busNumber || req.body?.bus_number);
-    const category = String(req.body?.category || '').trim().slice(0, 100);
-    const passengerName = String(req.body?.passengerName || '').trim().slice(0, 120);
-    const passengerRef = String(req.body?.passengerRef || '').trim().toUpperCase().slice(0, 64);
-    const description = String(req.body?.description || '').trim().slice(0, 1000);
-    const deviceId = String(req.body?.device_id || req.headers['x-device-id'] || 'DEV-WEB').trim().slice(0, 128);
-
-    if (!busNumber || category.length < 3 || !passengerName || description.length < 8) {
-      res.status(400).json({ message: 'Bus number, category, passenger name, and description are required.' });
-      return;
-    }
-
-    const requestId = genId('EMG');
-    const now = new Date().toISOString();
-
-    const record = mutateDb((draft) => {
-      const rec = {
-        requestId,
-        deviceId,
-        busNumber,
-        category,
-        description,
-        passengerRef,
-        passengerName,
-        status: 'Pending' as const,
-        submittedAt: now,
-        handledAt: null,
-        handledBy: null,
-        staffNote: '',
-      };
-      draft.emergencyReports.unshift(rec);
-      draft.activities.unshift({
-        id: genId('ACT'),
-        text: `Emergency report ${requestId} submitted on ${busNumber}`,
-        time: now,
-      });
-      draft.activities = draft.activities.slice(0, 40);
-      return rec;
-    });
-
-    io.to('staff:portal').to(`bus:${busNumber}`).emit('emergency:created', record);
-    res.status(201).json(record);
-  });
-
-  app.patch('/api/emergencies/:requestId/status', requireStaffOrAdmin, (req: AuthedRequest, res) => {
-    const id = String(req.params.requestId || '').trim();
-    const status = String(req.body?.status || '').trim();
-    const staffNote = String(req.body?.staff_note ?? req.body?.staffNote ?? '').trim().slice(0, 500);
-
-    if (!['Acknowledged', 'Handled'].includes(status)) {
-      res.status(400).json({ message: 'Invalid emergency status.' });
-      return;
-    }
-
-    const actor = req.session ? `${req.session.name} (${req.session.sub})` : 'Bus Staff';
-    const now = new Date().toISOString();
-
-    const updated = mutateDb((draft) => {
-      const item = draft.emergencyReports.find((r) => r.requestId === id);
-      if (!item) return null;
-      item.status = status as 'Acknowledged' | 'Handled';
-      item.handledAt = now;
-      item.handledBy = actor;
-      if (staffNote) item.staffNote = staffNote;
-      draft.activities.unshift({
-        id: genId('ACT'),
-        text: `${actor} marked emergency report ${id} as ${status}`,
-        time: now,
-      });
-      draft.activities = draft.activities.slice(0, 40);
-      return item;
-    });
-
-    if (!updated) {
-      res.status(404).json({ message: 'Emergency report not found.' });
-      return;
-    }
-
-    io.to('staff:portal').to(`bus:${updated.busNumber}`).emit('emergency:updated', updated);
-    res.json(updated);
-  });
-
-  /* ---------- Contact Form ---------- */
-  app.post('/api/contact', (req, res) => {
-    const name = String(req.body?.name || '').trim().slice(0, 120);
-    const email = String(req.body?.email || '').trim().slice(0, 200);
-    const topic = String(req.body?.topic || 'General Feedback').trim().slice(0, 100);
-    const message = String(req.body?.message || '').trim().slice(0, 2000);
-
-    if (name.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || message.length < 10) {
-      res.status(400).json({ message: 'Valid name, email, and message (min 10 chars) are required.' });
-      return;
-    }
-
-    const entry = mutateDb((draft) => {
-      const item = {
-        id: genId('MSG'),
-        name,
-        email,
-        topic,
-        message,
-        status: 'Unread' as const,
-        submittedAt: new Date().toISOString(),
-      };
-      draft.contactMessages.unshift(item);
-      draft.activities.unshift({
-        id: genId('ACT'),
-        text: `New contact message ${item.id} received from ${name}`,
-        time: item.submittedAt,
-      });
-      draft.activities = draft.activities.slice(0, 40);
-      return item;
-    });
-
-    io.to('admin:portal').emit('contact:created', entry);
-    res.status(201).json(entry);
-  });
-
-  /* ---------- Admin Authentication (Env / First-Run Claim / Firebase Google Auth) ---------- */
-  app.get('/api/auth/admin/bootstrap-status', (_req, res) => {
-    const db = getDb();
-    const envConfigured = Boolean((process.env.ADMIN_PASSCODE || '').trim());
-    const claimed = Boolean(db.adminCredential);
-    res.json({ requiresSetup: !envConfigured && !claimed });
-  });
-
-  app.post('/api/auth/admin/setup', (req, res) => {
-    const envConfigured = Boolean((process.env.ADMIN_PASSCODE || '').trim());
-    const db = getDb();
-    if (envConfigured || db.adminCredential) {
-      res.status(409).json({ message: 'Administrator password is already configured.' });
-      return;
-    }
-    const adminId = String(req.body?.admin_id || req.body?.adminId || 'ADMIN-01').trim().toUpperCase().slice(0, 40);
-    const password = String(req.body?.password || '');
-    if (adminId.length < 3 || password.length < 8) {
-      res.status(400).json({ message: 'Admin ID (min 3 chars) and password (min 8 chars) are required.' });
-      return;
-    }
-
-    const verifier = hashPasswordScrypt(password);
-    mutateDb((draft) => {
-      if (draft.adminCredential) throw new Error('Already configured');
-      draft.adminCredential = {
-        adminId,
-        salt: verifier.salt,
-        hash: verifier.hash,
-        updatedAt: new Date().toISOString(),
-      };
-    });
-
-    const token = signSessionToken({
-      sub: adminId,
-      role: 'Admin',
-      name: 'Fleet Administrator',
-      authProvider: 'password',
-    });
-
-    res.json({
-      token,
-      admin: {
-        adminId,
-        name: 'Fleet Administrator',
-        role: 'Admin',
-        loginAt: new Date().toISOString(),
-      },
-    });
-  });
-
-  app.post('/api/auth/admin/login', (req, res) => {
-    const adminId = String(req.body?.admin_id || req.body?.adminId || '').trim().toUpperCase();
-    const password = String(req.body?.password || '');
-    if (!adminId || !password) {
-      res.status(400).json({ message: 'Admin ID and password are required.' });
-      return;
-    }
-
-    const envPasscode = (process.env.ADMIN_PASSCODE || '').trim();
-    const db = getDb();
-
-    if (envPasscode) {
-      if (!timingSafeStringMatch(password, envPasscode)) {
-        res.status(401).json({ message: 'Invalid Admin credentials.' });
+      if (error) {
+        res.status(502).json({ sent: false, error: 'Unable to send booking confirmation email.' });
         return;
       }
-    } else if (db.adminCredential) {
-      const idMatches = adminId === db.adminCredential.adminId;
-      const pwMatches = verifyPasswordScrypt(password, db.adminCredential.salt, db.adminCredential.hash);
-      if (!idMatches || !pwMatches) {
-        res.status(401).json({ message: 'Invalid Admin ID or password.' });
-        return;
-      }
-    } else {
-      res.status(412).json({
-        requiresSetup: true,
-        message: 'Initial admin setup required. Claim your admin password first or sign in with Google.',
-      });
-      return;
+
+      sentBookingReceipts.set(bookingId, now);
+      res.json({ sent: true, id: data?.id || null });
+    } catch {
+      res.status(500).json({ sent: false, error: 'Failed to process booking email request.' });
     }
-
-    const token = signSessionToken({
-      sub: adminId,
-      role: 'Admin',
-      name: 'Fleet Administrator',
-      authProvider: 'password',
-    });
-
-    res.json({
-      token,
-      admin: {
-        adminId,
-        name: 'Fleet Administrator',
-        role: 'Admin',
-        loginAt: new Date().toISOString(),
-      },
-    });
   });
 
-  app.post('/api/auth/admin/firebase', async (req, res) => {
+  app.post('/api/email/contact-confirmation', async (req: Request, res: Response) => {
     try {
-      const idToken = String(req.body?.idToken || '');
-      const claims = await verifyFirebaseIdToken(idToken);
-      if (!claims.emailVerified) {
-        res.status(403).json({ message: 'Verified email is required for Firebase Admin access.' });
-        return;
-      }
-      if (claims.email !== BOOTSTRAPPED_ADMIN_EMAIL) {
-        res.status(403).json({
-          message: `Account ${claims.email} is not authorized as a Fleet Administrator.`,
+      const cfg = getResendConfig();
+      if (!cfg.enabled) {
+        res.status(503).json({
+          sent: false,
+          error: 'Email service is not configured yet (set RESEND_API_KEY in .env).',
         });
         return;
       }
-
-      const token = signSessionToken({
-        sub: claims.uid,
-        role: 'Admin',
-        name: claims.name || 'Fleet Administrator',
-        email: claims.email,
-        authProvider: 'firebase',
-      });
-
-      res.json({
-        token,
-        admin: {
-          adminId: claims.email,
-          name: claims.name || 'Fleet Administrator',
-          email: claims.email,
-          role: 'Admin',
-          uid: claims.uid,
-          loginAt: new Date().toISOString(),
-        },
-      });
-    } catch (err) {
-      res.status(401).json({ message: err instanceof Error ? err.message : 'Firebase authentication failed.' });
-    }
-  });
-
-  /* ---------- Staff Authentication (Scrypt Claim/Login + Firebase Google Auth) ---------- */
-  app.get('/api/auth/staff/bootstrap-status', (req, res) => {
-    const id = String(req.query.staffId || '').trim().toUpperCase();
-    const db = getDb();
-    const envPass = Boolean((process.env.STAFF_DEFAULT_PASSCODE || '').trim());
-    const hasCustom = id ? Boolean(db.staffCredentials[id]) : false;
-    res.json({ needsClaim: !envPass && !hasCustom });
-  });
-
-  app.post('/api/auth/staff/claim', (req, res) => {
-    const id = String(req.body?.staff_id || req.body?.staffId || '').trim().toUpperCase();
-    const password = String(req.body?.password || '');
-    if (!id || password.length < 6) {
-      res.status(400).json({ message: 'Valid Staff ID and a password of at least 6 characters are required.' });
-      return;
-    }
-
-    const db = getDb();
-    const envPass = (process.env.STAFF_DEFAULT_PASSCODE || '').trim();
-    if (envPass || db.staffCredentials[id]) {
-      res.status(409).json({ message: 'A password is already configured for this Staff ID. Use Sign In.' });
-      return;
-    }
-
-    const driver = db.drivers.find((d) => d.id.toUpperCase() === id);
-    const conductor = db.conductors.find((c) => c.id.toUpperCase() === id);
-    const person = driver || conductor;
-    if (!person) {
-      res.status(404).json({ message: 'Staff ID not found. Contact your fleet administrator.' });
-      return;
-    }
-    if (person.status !== 'Active') {
-      res.status(403).json({ message: 'This staff account is currently inactive.' });
-      return;
-    }
-
-    const verifier = hashPasswordScrypt(password);
-    mutateDb((draft) => {
-      draft.staffCredentials[person.id] = {
-        ...verifier,
-        updatedAt: new Date().toISOString(),
-      };
-    });
-
-    const role = driver ? 'Driver' : 'Conductor';
-    const token = signSessionToken({
-      sub: person.id,
-      role,
-      name: person.fullName,
-      email: person.email,
-      assignedBusNumber: person.assignedBusNumber || '',
-      authProvider: 'password',
-    });
-
-    res.json({
-      token,
-      staff: {
-        staffId: person.id,
-        name: person.fullName,
-        role,
-        email: person.email,
-        phone: person.phone,
-        assignedBusNumber: person.assignedBusNumber || '',
-        loginAt: new Date().toISOString(),
-      },
-    });
-  });
-
-  app.post('/api/auth/staff/login', (req, res) => {
-    const id = String(req.body?.staff_id || req.body?.staffId || '').trim().toUpperCase();
-    const password = String(req.body?.password || '');
-    if (!id || !password) {
-      res.status(400).json({ message: 'Staff ID and password are required.' });
-      return;
-    }
-
-    const db = getDb();
-    const driver = db.drivers.find((d) => d.id.toUpperCase() === id);
-    const conductor = db.conductors.find((c) => c.id.toUpperCase() === id);
-    const person = driver || conductor;
-
-    if (!person) {
-      res.status(401).json({ message: 'Invalid Staff ID or password.' });
-      return;
-    }
-    if (person.status !== 'Active') {
-      res.status(403).json({ message: 'This staff account is currently inactive.' });
-      return;
-    }
-
-    const verifier = db.staffCredentials[person.id];
-    const envPass = (process.env.STAFF_DEFAULT_PASSCODE || '').trim();
-
-    if (verifier) {
-      if (!verifyPasswordScrypt(password, verifier.salt, verifier.hash)) {
-        res.status(401).json({ message: 'Invalid Staff ID or password.' });
-        return;
-      }
-    } else if (envPass) {
-      if (!timingSafeStringMatch(password, envPass)) {
-        res.status(401).json({ message: 'Invalid Staff ID or password.' });
-        return;
-      }
-    } else {
-      res.status(412).json({
-        needsClaim: true,
-        message: 'First-time sign in: please set your staff password using "Claim Account" below or sign in with Google.',
-      });
-      return;
-    }
-
-    const role = driver ? 'Driver' : 'Conductor';
-    const token = signSessionToken({
-      sub: person.id,
-      role,
-      name: person.fullName,
-      email: person.email,
-      assignedBusNumber: person.assignedBusNumber || '',
-      authProvider: 'password',
-    });
-
-    res.json({
-      token,
-      staff: {
-        staffId: person.id,
-        name: person.fullName,
-        role,
-        email: person.email,
-        phone: person.phone,
-        assignedBusNumber: person.assignedBusNumber || '',
-        loginAt: new Date().toISOString(),
-      },
-    });
-  });
-
-  app.post('/api/auth/staff/firebase', async (req, res) => {
-    try {
-      const idToken = String(req.body?.idToken || '');
-      const claims = await verifyFirebaseIdToken(idToken);
-      if (!claims.emailVerified) {
-        res.status(403).json({ message: 'Verified Google email is required.' });
+      const ipKey = `contact:${getClientIpKey(req)}`;
+      if (!checkEmailRateLimit(ipKey, 4, 60_000)) {
+        res.status(429).json({ sent: false, error: 'Too many requests. Please wait a minute.' });
         return;
       }
 
-      const db = getDb();
-      const driver = db.drivers.find((d) => normalizeEmail(d.email) === claims.email);
-      const conductor = db.conductors.find((c) => normalizeEmail(c.email) === claims.email);
-      const person = driver || conductor;
+      const body = (req.body || {}) as Record<string, unknown>;
+      const referenceId = String(body.referenceId || '').trim().toUpperCase();
+      const name = sanitizeHeaderLine(body.name, 120);
+      const email = String(body.email || '').trim();
+      const topic = sanitizeHeaderLine(body.topic || 'General Feedback', 80);
 
-      if (person && person.status !== 'Active') {
-        res.status(403).json({ message: 'This staff account is currently inactive.' });
+      if (!isSafeExternalId(referenceId) || !name || !isValidEmailAddress(email)) {
+        res.status(400).json({ sent: false, error: 'Invalid contact acknowledgement details.' });
         return;
       }
 
-      if (!person && claims.email !== BOOTSTRAPPED_ADMIN_EMAIL) {
-        res.status(403).json({
-          message: `Email ${claims.email} is not registered to an active driver or conductor. Ask an administrator to assign your email.`,
-        });
-        return;
-      }
-
-      const role: 'Driver' | 'Conductor' | 'Admin' = driver
-        ? 'Driver'
-        : conductor
-          ? 'Conductor'
-          : 'Admin';
-      const staffId = person ? person.id : 'ADMIN-STAFF';
-      const name = person ? person.fullName : claims.name || 'Operations Supervisor';
-      const assignedBusNumber = person ? person.assignedBusNumber : db.buses[0]?.busNumber || '';
-
-      const token = signSessionToken({
-        sub: staffId,
-        role,
-        name,
-        email: claims.email,
-        assignedBusNumber,
-        authProvider: 'firebase',
+      const resend = new Resend(cfg.apiKey);
+      const html = buildGoRouteEmailFrame(
+        'We received your message',
+        `
+          <p style="margin:0 0 12px;font-size:14px;line-height:1.5;">
+            Hello ${escapeEmailHtml(name)}, thank you for contacting Go Route Support.
+          </p>
+          <p style="margin:0 0 12px;font-size:14px;line-height:1.5;">
+            Your inquiry regarding <strong>${escapeEmailHtml(topic)}</strong> has been logged under reference
+            <strong style="font-family:monospace;">${escapeEmailHtml(referenceId)}</strong>.
+          </p>
+          <p style="margin:0;font-size:13px;color:#5c6b7a;">
+            Our transit support desk reviews incoming messages during operating hours (Mon – Sat, 06:00 – 22:00 IST).
+          </p>
+        `
+      );
+      const { data, error } = await resend.emails.send({
+        from: cfg.fromEmail,
+        to: [email],
+        subject: sanitizeHeaderLine(`Go Route Support Reference — ${referenceId}`),
+        html,
+        text: `Hello ${name}, Go Route Support received your message (${topic}) under reference ${referenceId}.`,
       });
 
-      res.json({
-        token,
-        staff: {
-          staffId,
-          name,
-          role,
-          email: claims.email,
-          phone: person?.phone || '',
-          assignedBusNumber,
-          uid: claims.uid,
-          loginAt: new Date().toISOString(),
-        },
-      });
-    } catch (err) {
-      res.status(401).json({ message: err instanceof Error ? err.message : 'Firebase sign-in failed.' });
-    }
-  });
-
-  /* ---------- Staff Operations & Verification ---------- */
-  app.get('/api/staff/inbox', requireStaffOrAdmin, (_req, res) => {
-    const db = getDb();
-    res.json({
-      buses: db.buses.map((b) => enrichPublicBus(b, db)),
-      routes: db.routes,
-      extraTimeRequests: db.extraTimeRequests,
-      emergencyReports: db.emergencyReports,
-      govtTicketFeed: db.govtTicketFeed,
-      privateBookings: db.privateBookings,
-      activities: db.activities,
-    });
-  });
-
-  app.post('/api/staff/tickets', requireStaffOrAdmin, (req, res) => {
-    const code = normalizeBusNumber(req.body?.bus_number || req.body?.busNumber);
-    const id = String(req.body?.ticket_id || req.body?.ticketId || '').trim().toUpperCase().slice(0, 64);
-    const name = String(req.body?.passenger_name || req.body?.passengerName || '').trim().slice(0, 120);
-    if (!code || !id || !name) {
-      res.status(400).json({ message: 'Bus number, ticket ID, and passenger name are required.' });
-      return;
-    }
-
-    try {
-      const now = new Date().toISOString();
-      const out = mutateDb((draft) => {
-        const exists = draft.govtTicketFeed.some(
-          (t) => normalizeBusNumber(t.busNumber) === code && t.ticketId.toUpperCase() === id
+      if (cfg.adminEmail) {
+        const adminHtml = buildGoRouteEmailFrame(
+          'New support message received',
+          `
+            <p style="margin:0 0 10px;font-size:14px;">Reference: <strong style="font-family:monospace;">${escapeEmailHtml(referenceId)}</strong></p>
+            <p style="margin:0 0 6px;font-size:13px;">From: ${escapeEmailHtml(name)} (${escapeEmailHtml(email)})</p>
+            <p style="margin:0;font-size:13px;">Topic: ${escapeEmailHtml(topic)}</p>
+          `
         );
-        if (exists) {
-          throw new Error(`Ticket ID ${id} already exists for bus ${code}.`);
-        }
-        const entry = { busNumber: code, ticketId: id, passengerName: name, issuedAt: now };
-        draft.govtTicketFeed.unshift(entry);
-        const verified = reverifyMatchingRequests(draft, code, id, 'Conductor ticket machine (verified)');
-        draft.activities.unshift({
-          id: genId('ACT'),
-          text: `Ticket ${id} issued on ${code}${verified.length ? ` (auto-verified ${verified.length} request)` : ''}`,
-          time: now,
-        });
-        draft.activities = draft.activities.slice(0, 40);
-        return { entry, verified };
-      });
-
-      io.to('staff:portal').emit('verification:updated', { type: 'ticket', entry: out.entry });
-      out.verified.forEach((reqItem) => {
-        io.to('staff:portal').to(`bus:${reqItem.busNumber}`).emit('request:updated', reqItem);
-      });
-      res.status(201).json({ ...out.entry, verifiedCount: out.verified.length });
-    } catch (err) {
-      res.status(409).json({ message: err instanceof Error ? err.message : 'Unable to issue ticket.' });
-    }
-  });
-
-  app.post('/api/staff/bookings', requireStaffOrAdmin, (req, res) => {
-    const code = normalizeBusNumber(req.body?.bus_number || req.body?.busNumber);
-    const ref = String(req.body?.reference_id || req.body?.referenceId || '').trim().toUpperCase().slice(0, 64);
-    const name = String(req.body?.passenger_name || req.body?.passengerName || '').trim().slice(0, 120);
-    if (!code || !ref || !name) {
-      res.status(400).json({ message: 'Bus number, booking reference, and passenger name are required.' });
-      return;
-    }
-
-    try {
-      const now = new Date().toISOString();
-      const out = mutateDb((draft) => {
-        const exists = draft.privateBookings.some(
-          (b) => normalizeBusNumber(b.busNumber) === code && b.referenceId.toUpperCase() === ref
-        );
-        if (exists) {
-          throw new Error(`Booking reference ${ref} already exists for bus ${code}.`);
-        }
-        const entry = { busNumber: code, referenceId: ref, passengerName: name, addedAt: now };
-        draft.privateBookings.unshift(entry);
-        const verified = reverifyMatchingRequests(draft, code, ref, 'Private booking list (verified)');
-        draft.activities.unshift({
-          id: genId('ACT'),
-          text: `Private booking ${ref} added to ${code}${verified.length ? ` (auto-verified ${verified.length} request)` : ''}`,
-          time: now,
-        });
-        draft.activities = draft.activities.slice(0, 40);
-        return { entry, verified };
-      });
-
-      io.to('staff:portal').emit('verification:updated', { type: 'booking', entry: out.entry });
-      out.verified.forEach((reqItem) => {
-        io.to('staff:portal').to(`bus:${reqItem.busNumber}`).emit('request:updated', reqItem);
-      });
-      res.status(201).json({ ...out.entry, verifiedCount: out.verified.length });
-    } catch (err) {
-      res.status(409).json({ message: err instanceof Error ? err.message : 'Unable to add booking.' });
-    }
-  });
-
-  app.patch('/api/staff/profile', requireStaffOrAdmin, (req: AuthedRequest, res) => {
-    const staffId = req.session?.sub;
-    if (!staffId) {
-      res.status(401).json({ message: 'Not signed in.' });
-      return;
-    }
-    try {
-      const updated = mutateDb((draft) => {
-        assertUniqueStaffContact(draft, {
-          email: req.body?.email,
-          phone: req.body?.phone,
-          excludeId: staffId,
-        });
-        const driver = draft.drivers.find((d) => d.id === staffId);
-        const conductor = draft.conductors.find((c) => c.id === staffId);
-        const target = driver || conductor;
-        if (!target) {
-          return {
-            staffId,
-            name: String(req.body?.name || req.session?.name || '').trim(),
-            email: String(req.body?.email || req.session?.email || '').trim(),
-            phone: String(req.body?.phone || '').trim(),
-            role: req.session?.role,
-            assignedBusNumber: req.session?.assignedBusNumber || '',
-          };
-        }
-        if (req.body?.name) target.fullName = String(req.body.name).trim().slice(0, 120);
-        if (req.body?.email) target.email = String(req.body.email).trim().slice(0, 200);
-        if (req.body?.phone) target.phone = String(req.body.phone).trim().slice(0, 40);
-        return {
-          staffId: target.id,
-          name: target.fullName,
-          email: target.email,
-          phone: target.phone,
-          role: driver ? 'Driver' : 'Conductor',
-          assignedBusNumber: target.assignedBusNumber || '',
-        };
-      });
-      res.json(updated);
-    } catch (err) {
-      res.status(400).json({ message: err instanceof Error ? err.message : 'Unable to update profile.' });
-    }
-  });
-
-  app.post('/api/staff/password', requireStaffOrAdmin, (req: AuthedRequest, res) => {
-    const staffId = req.session?.sub;
-    if (!staffId) {
-      res.status(401).json({ message: 'Not signed in.' });
-      return;
-    }
-    const currentPassword = String(req.body?.current_password || req.body?.currentPassword || '');
-    const newPassword = String(req.body?.new_password || req.body?.newPassword || '');
-
-    if (newPassword.length < 8) {
-      res.status(400).json({ message: 'New password must be at least 8 characters long.' });
-      return;
-    }
-    if (newPassword === currentPassword) {
-      res.status(400).json({ message: 'New password must be different from your current password.' });
-      return;
-    }
-
-    const db = getDb();
-    const existing = db.staffCredentials[staffId];
-    if (existing && !verifyPasswordScrypt(currentPassword, existing.salt, existing.hash)) {
-      res.status(401).json({ message: 'Current password is incorrect.' });
-      return;
-    }
-
-    const verifier = hashPasswordScrypt(newPassword);
-    mutateDb((draft) => {
-      draft.staffCredentials[staffId] = {
-        ...verifier,
-        updatedAt: new Date().toISOString(),
-      };
-      draft.activities.unshift({
-        id: genId('ACT'),
-        text: `Staff ${staffId} updated their account password`,
-        time: new Date().toISOString(),
-      });
-      draft.activities = draft.activities.slice(0, 40);
-    });
-
-    res.json({ ok: true, message: 'Password updated on server. Only your new password can be used to sign in.' });
-  });
-
-  /* ---------- Admin Fleet State & CRUD ---------- */
-  app.get('/api/admin/state', requireAdmin, (_req, res) => {
-    const db = getDb();
-    res.json({
-      buses: db.buses,
-      drivers: db.drivers,
-      conductors: db.conductors,
-      routes: db.routes,
-      assignments: db.assignments,
-      activities: db.activities,
-      contactMessages: db.contactMessages,
-      extraTimeRequests: db.extraTimeRequests,
-      emergencyReports: db.emergencyReports,
-      locationRecords: db.locationRecords.slice(0, 50),
-    });
-  });
-
-  app.post('/api/admin/buses', requireAdmin, (req, res) => {
-    const busData = req.body || {};
-    const num = normalizeBusNumber(busData.busNumber);
-    if (!num || !String(busData.origin || '').trim() || !String(busData.destination || '').trim()) {
-      res.status(400).json({ message: 'Bus number, origin, and destination are required.' });
-      return;
-    }
-    try {
-      const saved = mutateDb((draft) => {
-        if (draft.buses.some((b) => normalizeBusNumber(b.busNumber) === num)) {
-          throw new Error(`Bus number ${num} already exists.`);
-        }
-        if (busData.driverId) {
-          const other = draft.buses.find((b) => b.driverId === busData.driverId);
-          if (other) throw new Error(`Driver ${busData.driverId} is already assigned to bus ${other.busNumber}.`);
-        }
-        if (busData.conductorId) {
-          const other = draft.buses.find((b) => b.conductorId === busData.conductorId);
-          if (other) throw new Error(`Conductor ${busData.conductorId} is already assigned to bus ${other.busNumber}.`);
-        }
-
-        const bus: BusRecord = {
-          id: `bus-${Date.now()}`,
-          busNumber: num,
-          displayCode: String(busData.displayCode || num).trim(),
-          type: busData.type === 'Private' ? 'Private' : 'Government',
-          origin: String(busData.origin).trim(),
-          destination: String(busData.destination).trim(),
-          departureTime: String(busData.departureTime || '08:00'),
-          tripStatus: String(busData.tripStatus || 'On Time'),
-          activeTripCode: `TRP-${num.slice(-4)}`,
-          routeId: String(busData.routeId || ''),
-          driverId: String(busData.driverId || ''),
-          conductorId: String(busData.conductorId || ''),
-          active: busData.active !== false,
-          qrActive: true,
-          location: {
-            status: 'unavailable',
-            lat: null,
-            lng: null,
-            accuracy: null,
-            currentLabel: 'No live GPS source connected',
-            lastUpdated: null,
-            nextStopDistanceKm: null,
-            nextStopEtaMin: null,
-          },
-          destinationProgress:
-            busData.type === 'Private'
-              ? {
-                  totalDistanceKm: Number(busData.totalDistanceKm) || 120,
-                  remainingDistanceKm: Number(busData.totalDistanceKm) || 120,
-                  eta: 'Pending GPS',
-                  breakLocation: String(busData.breakLocation || 'Not configured').trim(),
-                  breakDistanceKm: null,
-                  breakEtaMin: null,
-                }
-              : null,
-        };
-        draft.buses.unshift(bus);
-        if (bus.driverId) {
-          const d = draft.drivers.find((x) => x.id === bus.driverId);
-          if (d) d.assignedBusNumber = num;
-        }
-        if (bus.conductorId) {
-          const c = draft.conductors.find((x) => x.id === bus.conductorId);
-          if (c) c.assignedBusNumber = num;
-        }
-        draft.activities.unshift({
-          id: genId('ACT'),
-          text: `Added new ${bus.type.toLowerCase()} bus ${num}`,
-          time: new Date().toISOString(),
-        });
-        return bus;
-      });
-      emitPublicFleet();
-      res.status(201).json(saved);
-    } catch (err) {
-      res.status(400).json({ message: err instanceof Error ? err.message : 'Unable to save bus.' });
-    }
-  });
-
-  app.put('/api/admin/buses/:id', requireAdmin, (req, res) => {
-    const existingId = req.params.id;
-    const busData = req.body || {};
-    const num = normalizeBusNumber(busData.busNumber);
-    if (!num) {
-      res.status(400).json({ message: 'Bus number is required.' });
-      return;
-    }
-    try {
-      const saved = mutateDb((draft) => {
-        const idx = draft.buses.findIndex((b) => b.id === existingId);
-        if (idx === -1) throw new Error('Bus record not found.');
-        if (draft.buses.some((b) => normalizeBusNumber(b.busNumber) === num && b.id !== existingId)) {
-          throw new Error(`Bus number ${num} already exists.`);
-        }
-        if (busData.driverId) {
-          const other = draft.buses.find((b) => b.driverId === busData.driverId && b.id !== existingId);
-          if (other) throw new Error(`Driver ${busData.driverId} is already assigned to bus ${other.busNumber}.`);
-        }
-        if (busData.conductorId) {
-          const other = draft.buses.find((b) => b.conductorId === busData.conductorId && b.id !== existingId);
-          if (other) throw new Error(`Conductor ${busData.conductorId} is already assigned to bus ${other.busNumber}.`);
-        }
-        const prevDriverId = draft.buses[idx].driverId || '';
-        const prevCondId = draft.buses[idx].conductorId || '';
-        draft.buses[idx] = {
-          ...draft.buses[idx],
-          ...busData,
-          busNumber: num,
-          displayCode: String(busData.displayCode || draft.buses[idx].displayCode || num).trim(),
-        };
-        if (prevDriverId && prevDriverId !== busData.driverId) {
-          const oldD = draft.drivers.find((x) => x.id === prevDriverId);
-          if (oldD && normalizeBusNumber(oldD.assignedBusNumber) === num) oldD.assignedBusNumber = '';
-        }
-        if (prevCondId && prevCondId !== busData.conductorId) {
-          const oldC = draft.conductors.find((x) => x.id === prevCondId);
-          if (oldC && normalizeBusNumber(oldC.assignedBusNumber) === num) oldC.assignedBusNumber = '';
-        }
-        if (busData.driverId) {
-          const d = draft.drivers.find((x) => x.id === busData.driverId);
-          if (d) d.assignedBusNumber = num;
-        }
-        if (busData.conductorId) {
-          const c = draft.conductors.find((x) => x.id === busData.conductorId);
-          if (c) c.assignedBusNumber = num;
-        }
-        draft.activities.unshift({
-          id: genId('ACT'),
-          text: `Updated bus ${num} (${draft.buses[idx].type})`,
-          time: new Date().toISOString(),
-        });
-        return draft.buses[idx];
-      });
-      emitPublicFleet();
-      res.json(saved);
-    } catch (err) {
-      res.status(400).json({ message: err instanceof Error ? err.message : 'Unable to update bus.' });
-    }
-  });
-
-  app.patch('/api/admin/buses/:id/toggle', requireAdmin, (req, res) => {
-    const updated = mutateDb((draft) => {
-      const bus = draft.buses.find((b) => b.id === req.params.id);
-      if (!bus) return null;
-      bus.active = !bus.active;
-      draft.activities.unshift({
-        id: genId('ACT'),
-        text: `${bus.active ? 'Activated' : 'Deactivated'} bus ${bus.busNumber}`,
-        time: new Date().toISOString(),
-      });
-      return bus;
-    });
-    if (!updated) {
-      res.status(404).json({ message: 'Bus not found.' });
-      return;
-    }
-    emitPublicFleet();
-    res.json(updated);
-  });
-
-  app.patch('/api/admin/buses/:id/qr', requireAdmin, (req, res) => {
-    const active = req.body?.active;
-    const updated = mutateDb((draft) => {
-      const bus = draft.buses.find((b) => b.id === req.params.id);
-      if (!bus) return null;
-      bus.qrActive = typeof active === 'boolean' ? active : !bus.qrActive;
-      draft.activities.unshift({
-        id: genId('ACT'),
-        text: `${bus.qrActive ? 'Activated' : 'Deactivated'} QR code for ${bus.busNumber}`,
-        time: new Date().toISOString(),
-      });
-      return bus;
-    });
-    if (!updated) {
-      res.status(404).json({ message: 'Bus not found.' });
-      return;
-    }
-    emitPublicFleet();
-    res.json(updated);
-  });
-
-  app.delete('/api/admin/buses/:id', requireAdmin, (req, res) => {
-    mutateDb((draft) => {
-      const bus = draft.buses.find((b) => b.id === req.params.id);
-      draft.buses = draft.buses.filter((b) => b.id !== req.params.id);
-      if (bus) {
-        const busNum = normalizeBusNumber(bus.busNumber);
-        draft.drivers.forEach((d) => {
-          if (d.id === bus.driverId || normalizeBusNumber(d.assignedBusNumber) === busNum) {
-            d.assignedBusNumber = '';
-          }
-        });
-        draft.conductors.forEach((c) => {
-          if (c.id === bus.conductorId || normalizeBusNumber(c.assignedBusNumber) === busNum) {
-            c.assignedBusNumber = '';
-          }
-        });
-        draft.assignments = draft.assignments.filter((a) => normalizeBusNumber(a.busNumber) !== busNum);
-        draft.activities.unshift({
-          id: genId('ACT'),
-          text: `Removed bus ${bus.busNumber}; assigned crew marked unassigned`,
-          time: new Date().toISOString(),
-        });
+        resend.emails
+          .send({
+            from: cfg.fromEmail,
+            to: [cfg.adminEmail],
+            subject: sanitizeHeaderLine(`Go Route Admin: Contact ${referenceId} (${topic})`),
+            html: adminHtml,
+            text: `New Go Route support message ${referenceId} from ${name} (${email}) — Topic: ${topic}.`,
+          })
+          .catch(() => {});
       }
-    });
-    emitPublicFleet();
-    res.json({ ok: true });
-  });
 
-  /* ---------- Admin Drivers ---------- */
-  app.post('/api/admin/drivers', requireAdmin, (req, res) => {
-    const data = req.body || {};
-    const id = String(data.id || '').trim().toUpperCase();
-    if (!id || !String(data.fullName || '').trim()) {
-      res.status(400).json({ message: 'Driver ID and full name are required.' });
-      return;
-    }
-    try {
-      const saved = mutateDb((draft) => {
-        if (draft.drivers.some((d) => d.id.toUpperCase() === id)) throw new Error(`Driver ID ${id} already exists.`);
-        if (draft.conductors.some((c) => c.id.toUpperCase() === id)) throw new Error(`ID ${id} is already used by a conductor.`);
-        assertUniqueStaffContact(draft, { email: data.email, phone: data.phone });
-        const targetBusNum = normalizeBusNumber(data.assignedBusNumber);
-        if (targetBusNum) {
-          const targetBus = draft.buses.find((b) => normalizeBusNumber(b.busNumber) === targetBusNum);
-          if (targetBus && targetBus.driverId && targetBus.driverId !== id) {
-            throw new Error(`Bus ${targetBus.busNumber} already has driver ${targetBus.driverId} assigned.`);
-          }
-        }
-        const rec = {
-          id,
-          fullName: String(data.fullName).trim(),
-          phone: String(data.phone || '').trim(),
-          email: String(data.email || '').trim(),
-          licenceStatus: String(data.licenceStatus || 'Pending'),
-          assignedBusNumber: targetBusNum,
-          status: String(data.status || 'Active'),
-        };
-        draft.drivers.unshift(rec);
-        if (targetBusNum) {
-          const bus = draft.buses.find((b) => normalizeBusNumber(b.busNumber) === targetBusNum);
-          if (bus) bus.driverId = id;
-        }
-        draft.activities.unshift({ id: genId('ACT'), text: `Added driver ${rec.fullName} (${id})`, time: new Date().toISOString() });
-        return rec;
-      });
-      emitPublicFleet();
-      res.status(201).json(saved);
-    } catch (err) {
-      res.status(400).json({ message: err instanceof Error ? err.message : 'Unable to add driver.' });
-    }
-  });
-
-  app.put('/api/admin/drivers/:id', requireAdmin, (req, res) => {
-    const existingId = String(req.params.id || '');
-    const data = req.body || {};
-    try {
-      const saved = mutateDb((draft) => {
-        const idx = draft.drivers.findIndex((d) => d.id === existingId);
-        if (idx === -1) throw new Error('Driver not found.');
-        assertUniqueStaffContact(draft, { email: data.email, phone: data.phone, excludeId: existingId });
-        const targetBusNum = normalizeBusNumber(data.assignedBusNumber);
-        if (targetBusNum) {
-          const targetBus = draft.buses.find((b) => normalizeBusNumber(b.busNumber) === targetBusNum);
-          if (targetBus && targetBus.driverId && targetBus.driverId !== existingId) {
-            throw new Error(`Bus ${targetBus.busNumber} already has driver ${targetBus.driverId} assigned.`);
-          }
-        }
-        const prevBusNum = normalizeBusNumber(draft.drivers[idx].assignedBusNumber);
-        if (prevBusNum && prevBusNum !== targetBusNum) {
-          const oldBus = draft.buses.find((b) => normalizeBusNumber(b.busNumber) === prevBusNum);
-          if (oldBus && oldBus.driverId === existingId) oldBus.driverId = '';
-        }
-        draft.drivers[idx] = { ...draft.drivers[idx], ...data, assignedBusNumber: targetBusNum, id: existingId };
-        if (targetBusNum) {
-          const bus = draft.buses.find((b) => normalizeBusNumber(b.busNumber) === targetBusNum);
-          if (bus) bus.driverId = existingId;
-        }
-        draft.activities.unshift({ id: genId('ACT'), text: `Updated driver ${draft.drivers[idx].fullName} (${existingId})`, time: new Date().toISOString() });
-        return draft.drivers[idx];
-      });
-      emitPublicFleet();
-      res.json(saved);
-    } catch (err) {
-      res.status(400).json({ message: err instanceof Error ? err.message : 'Unable to update driver.' });
-    }
-  });
-
-  app.delete('/api/admin/drivers/:id', requireAdmin, (req, res) => {
-    const id = req.params.id;
-    mutateDb((draft) => {
-      const target = draft.drivers.find((d) => d.id === id);
-      draft.drivers = draft.drivers.filter((d) => d.id !== id);
-      draft.buses.forEach((b) => {
-        if (b.driverId === id) b.driverId = '';
-      });
-      if (target) {
-        draft.activities.unshift({ id: genId('ACT'), text: `Deleted driver ${target.fullName} (${id})`, time: new Date().toISOString() });
+      if (error) {
+        res.status(502).json({ sent: false, error: 'Unable to send acknowledgement email.' });
+        return;
       }
-    });
-    emitPublicFleet();
-    res.json({ ok: true });
+
+      res.json({ sent: true, id: data?.id || null });
+    } catch {
+      res.status(500).json({ sent: false, error: 'Failed to process contact email request.' });
+    }
   });
 
-  /* ---------- Admin Conductors ---------- */
-  app.post('/api/admin/conductors', requireAdmin, (req, res) => {
-    const data = req.body || {};
-    const id = String(data.id || '').trim().toUpperCase();
-    if (!id || !String(data.fullName || '').trim()) {
-      res.status(400).json({ message: 'Conductor ID and full name are required.' });
-      return;
-    }
+  app.post('/api/email/emergency-alert', async (req: Request, res: Response) => {
     try {
-      const saved = mutateDb((draft) => {
-        if (draft.conductors.some((c) => c.id.toUpperCase() === id)) throw new Error(`Conductor ID ${id} already exists.`);
-        if (draft.drivers.some((d) => d.id.toUpperCase() === id)) throw new Error(`ID ${id} is already used by a driver.`);
-        assertUniqueStaffContact(draft, { email: data.email, phone: data.phone });
-        const targetBusNum = normalizeBusNumber(data.assignedBusNumber);
-        if (targetBusNum) {
-          const targetBus = draft.buses.find((b) => normalizeBusNumber(b.busNumber) === targetBusNum);
-          if (targetBus && targetBus.conductorId && targetBus.conductorId !== id) {
-            throw new Error(`Bus ${targetBus.busNumber} already has conductor ${targetBus.conductorId} assigned.`);
-          }
-        }
-        const rec = {
-          id,
-          fullName: String(data.fullName).trim(),
-          phone: String(data.phone || '').trim(),
-          email: String(data.email || '').trim(),
-          assignedBusNumber: targetBusNum,
-          status: String(data.status || 'Active'),
-          verificationStatus: String(data.verificationStatus || 'Verified'),
-        };
-        draft.conductors.unshift(rec);
-        if (targetBusNum) {
-          const bus = draft.buses.find((b) => normalizeBusNumber(b.busNumber) === targetBusNum);
-          if (bus) bus.conductorId = id;
-        }
-        draft.activities.unshift({ id: genId('ACT'), text: `Added conductor ${rec.fullName} (${id})`, time: new Date().toISOString() });
-        return rec;
-      });
-      emitPublicFleet();
-      res.status(201).json(saved);
-    } catch (err) {
-      res.status(400).json({ message: err instanceof Error ? err.message : 'Unable to add conductor.' });
-    }
-  });
-
-  app.put('/api/admin/conductors/:id', requireAdmin, (req, res) => {
-    const existingId = String(req.params.id || '');
-    const data = req.body || {};
-    try {
-      const saved = mutateDb((draft) => {
-        const idx = draft.conductors.findIndex((c) => c.id === existingId);
-        if (idx === -1) throw new Error('Conductor not found.');
-        assertUniqueStaffContact(draft, { email: data.email, phone: data.phone, excludeId: existingId });
-        const targetBusNum = normalizeBusNumber(data.assignedBusNumber);
-        if (targetBusNum) {
-          const targetBus = draft.buses.find((b) => normalizeBusNumber(b.busNumber) === targetBusNum);
-          if (targetBus && targetBus.conductorId && targetBus.conductorId !== existingId) {
-            throw new Error(`Bus ${targetBus.busNumber} already has conductor ${targetBus.conductorId} assigned.`);
-          }
-        }
-        const prevBusNum = normalizeBusNumber(draft.conductors[idx].assignedBusNumber);
-        if (prevBusNum && prevBusNum !== targetBusNum) {
-          const oldBus = draft.buses.find((b) => normalizeBusNumber(b.busNumber) === prevBusNum);
-          if (oldBus && oldBus.conductorId === existingId) oldBus.conductorId = '';
-        }
-        draft.conductors[idx] = { ...draft.conductors[idx], ...data, assignedBusNumber: targetBusNum, id: existingId };
-        if (targetBusNum) {
-          const bus = draft.buses.find((b) => normalizeBusNumber(b.busNumber) === targetBusNum);
-          if (bus) bus.conductorId = existingId;
-        }
-        draft.activities.unshift({ id: genId('ACT'), text: `Updated conductor ${draft.conductors[idx].fullName} (${existingId})`, time: new Date().toISOString() });
-        return draft.conductors[idx];
-      });
-      emitPublicFleet();
-      res.json(saved);
-    } catch (err) {
-      res.status(400).json({ message: err instanceof Error ? err.message : 'Unable to update conductor.' });
-    }
-  });
-
-  app.delete('/api/admin/conductors/:id', requireAdmin, (req, res) => {
-    const id = req.params.id;
-    mutateDb((draft) => {
-      const target = draft.conductors.find((c) => c.id === id);
-      draft.conductors = draft.conductors.filter((c) => c.id !== id);
-      draft.buses.forEach((b) => {
-        if (b.conductorId === id) b.conductorId = '';
-      });
-      if (target) {
-        draft.activities.unshift({ id: genId('ACT'), text: `Deleted conductor ${target.fullName} (${id})`, time: new Date().toISOString() });
+      const cfg = getResendConfig();
+      if (!cfg.enabled || !cfg.adminEmail) {
+        res.json({ sent: false, skipped: true });
+        return;
       }
-    });
-    emitPublicFleet();
-    res.json({ ok: true });
-  });
-
-  /* ---------- Admin Routes ---------- */
-  app.post('/api/admin/routes', requireAdmin, (req, res) => {
-    const data = req.body || {};
-    if (!String(data.name || '').trim() || !String(data.origin || '').trim() || !String(data.destination || '').trim()) {
-      res.status(400).json({ message: 'Route name, origin, and destination are required.' });
-      return;
-    }
-    const saved = mutateDb((draft) => {
-      const route = {
-        id: `route-${Date.now()}`,
-        name: String(data.name).trim(),
-        origin: String(data.origin).trim(),
-        destination: String(data.destination).trim(),
-        distanceKm: Number(data.distanceKm) || 0,
-        stops: Array.isArray(data.stops) ? data.stops : [],
-      };
-      draft.routes.unshift(route);
-      draft.activities.unshift({ id: genId('ACT'), text: `Created route ${route.name}`, time: new Date().toISOString() });
-      return route;
-    });
-    emitPublicFleet();
-    res.status(201).json(saved);
-  });
-
-  app.put('/api/admin/routes/:id', requireAdmin, (req, res) => {
-    const existingId = req.params.id;
-    const data = req.body || {};
-    const saved = mutateDb((draft) => {
-      const idx = draft.routes.findIndex((r) => r.id === existingId);
-      if (idx === -1) return null;
-      draft.routes[idx] = { ...draft.routes[idx], ...data, id: existingId };
-      draft.activities.unshift({ id: genId('ACT'), text: `Updated route ${draft.routes[idx].name}`, time: new Date().toISOString() });
-      return draft.routes[idx];
-    });
-    if (!saved) {
-      res.status(404).json({ message: 'Route not found.' });
-      return;
-    }
-    emitPublicFleet();
-    res.json(saved);
-  });
-
-  app.delete('/api/admin/routes/:id', requireAdmin, (req, res) => {
-    const id = req.params.id;
-    mutateDb((draft) => {
-      const target = draft.routes.find((r) => r.id === id);
-      draft.routes = draft.routes.filter((r) => r.id !== id);
-      draft.buses.forEach((b) => {
-        if (b.routeId === id) b.routeId = '';
-      });
-      if (target) {
-        draft.activities.unshift({ id: genId('ACT'), text: `Deleted route ${target.name}`, time: new Date().toISOString() });
+      const ipKey = `emergency:${getClientIpKey(req)}`;
+      if (!checkEmailRateLimit(ipKey, 4, 60_000)) {
+        res.status(429).json({ sent: false, error: 'Too many alert requests. Please wait a minute.' });
+        return;
       }
-    });
-    emitPublicFleet();
-    res.json({ ok: true });
-  });
 
-  /* ---------- Admin Assignments ---------- */
-  app.post('/api/admin/assignments', requireAdmin, (req, res) => {
-    saveAssignmentRoute(req, res, null, emitPublicFleet);
-  });
+      const body = (req.body || {}) as Record<string, unknown>;
+      const requestId = String(body.requestId || '').trim().toUpperCase();
+      const busNumber = sanitizeHeaderLine(body.busNumber, 32);
+      const category = sanitizeHeaderLine(body.category, 80);
+      const passengerRef = sanitizeHeaderLine(body.passengerRef, 64);
 
-  app.put('/api/admin/assignments/:id', requireAdmin, (req, res) => {
-    saveAssignmentRoute(req, res, String(req.params.id || ''), emitPublicFleet);
-  });
+      if (!isSafeExternalId(requestId) || !busNumber || !category || !passengerRef) {
+        res.status(400).json({ sent: false, error: 'Invalid emergency alert payload.' });
+        return;
+      }
 
-  app.delete('/api/admin/assignments/:id', requireAdmin, (req, res) => {
-    const id = req.params.id;
-    mutateDb((draft) => {
-      draft.assignments = draft.assignments.filter((a) => a.id !== id);
-      draft.activities.unshift({ id: genId('ACT'), text: `Removed assignment ${id}`, time: new Date().toISOString() });
-    });
-    emitPublicFleet();
-    res.json({ ok: true });
-  });
-
-  /* ---------- Admin Contact Messages ---------- */
-  app.patch('/api/admin/messages/:id', requireAdmin, (req, res) => {
-    const status = String(req.body?.status || '').trim();
-    if (!['Unread', 'Read', 'Resolved'].includes(status)) {
-      res.status(400).json({ message: 'Invalid status.' });
-      return;
-    }
-    const updated = mutateDb((draft) => {
-      const msg = draft.contactMessages.find((m) => m.id === req.params.id);
-      if (!msg) return null;
-      msg.status = status as 'Unread' | 'Read' | 'Resolved';
-      draft.activities.unshift({
-        id: genId('ACT'),
-        text: `Marked contact message ${msg.id} as ${status}`,
-        time: new Date().toISOString(),
+      const resend = new Resend(cfg.apiKey);
+      const html = buildGoRouteEmailFrame(
+        `Emergency Alert: ${category}`,
+        `
+          <p style="margin:0 0 12px;font-size:14px;color:#9b1c1c;font-weight:600;">
+            An urgent passenger report was submitted on Go Route.
+          </p>
+          <table style="width:100%;border-collapse:collapse;font-size:13px;">
+            <tr><td style="padding:6px 0;color:#5c6b7a;">Report ID</td><td style="padding:6px 0;text-align:right;font-family:monospace;font-weight:700;">${escapeEmailHtml(requestId)}</td></tr>
+            <tr><td style="padding:6px 0;color:#5c6b7a;">Bus Number</td><td style="padding:6px 0;text-align:right;font-weight:600;">${escapeEmailHtml(busNumber)}</td></tr>
+            <tr><td style="padding:6px 0;color:#5c6b7a;">Category</td><td style="padding:6px 0;text-align:right;font-weight:600;">${escapeEmailHtml(category)}</td></tr>
+            <tr><td style="padding:6px 0;color:#5c6b7a;">Ticket Reference</td><td style="padding:6px 0;text-align:right;font-family:monospace;">${escapeEmailHtml(passengerRef)}</td></tr>
+          </table>
+          <p style="margin:14px 0 0;font-size:13px;color:#5c6b7a;">
+            Open the Go Route Staff or Admin portal to review the full report details and take action.
+          </p>
+        `
+      );
+      const { data, error } = await resend.emails.send({
+        from: cfg.fromEmail,
+        to: [cfg.adminEmail],
+        subject: sanitizeHeaderLine(`Go Route URGENT: ${category} on ${busNumber} (${requestId})`),
+        html,
+        text: `Go Route Emergency Alert ${requestId}: ${category} on bus ${busNumber} (Ref: ${passengerRef}). Open Staff/Admin portal to review.`,
       });
-      return msg;
-    });
-    if (!updated) {
-      res.status(404).json({ message: 'Message not found.' });
-      return;
+
+      if (error) {
+        res.status(502).json({ sent: false, error: 'Unable to send emergency alert email.' });
+        return;
+      }
+
+      res.json({ sent: true, id: data?.id || null });
+    } catch {
+      res.status(500).json({ sent: false, error: 'Failed to process emergency alert request.' });
     }
-    res.json(updated);
   });
 
-  app.delete('/api/admin/messages/:id', requireAdmin, (req, res) => {
-    mutateDb((draft) => {
-      draft.contactMessages = draft.contactMessages.filter((m) => m.id !== req.params.id);
-      draft.activities.unshift({
-        id: genId('ACT'),
-        text: `Deleted contact message ${req.params.id}`,
-        time: new Date().toISOString(),
-      });
-    });
-    res.json({ ok: true });
-  });
-
-  /* ---------- Vite Dev Middleware or Static Production Build ---------- */
-  if (process.env.NODE_ENV !== 'production') {
+  if (IS_PROD) {
+    app.use(express.static(path.resolve(__dirname, 'dist')));
+  } else {
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false },
       appType: 'mpa',
     });
     app.use(vite.middlewares);
-  } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
   }
 
-  httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`GoRoute server listening on http://0.0.0.0:${PORT}`);
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Go Route server running on http://localhost:${PORT}`);
   });
 }
 
-function saveAssignmentRoute(
-  req: express.Request,
-  res: express.Response,
-  existingId: string | null,
-  emitPublicFleet: () => void
-) {
-  const data = req.body || {};
-  const busNumber = normalizeBusNumber(data.busNumber);
-  const startDate = String(data.startDate || new Date().toISOString().slice(0, 10));
-  const endDate = String(data.endDate || startDate);
-  if (endDate < startDate) {
-    res.status(400).json({ message: 'End date cannot be earlier than start date.' });
-    return;
-  }
-
-  try {
-    const saved = mutateDb((draft) => {
-      const overlap = draft.assignments.find((a) => {
-        if (a.id === existingId) return false;
-        const datesOverlap = a.startDate <= endDate && a.endDate >= startDate;
-        if (!datesOverlap) return false;
-        if (data.driverId && a.driverId === data.driverId) return true;
-        if (data.conductorId && a.conductorId === data.conductorId) return true;
-        if (normalizeBusNumber(a.busNumber) === busNumber) return true;
-        return false;
-      });
-      if (overlap) {
-        if (normalizeBusNumber(overlap.busNumber) === busNumber) {
-          throw new Error(`Conflict: Bus ${busNumber} already has an active assignment from ${overlap.startDate} to ${overlap.endDate}.`);
-        }
-        if (overlap.driverId === data.driverId) {
-          throw new Error(`Conflict: Driver ${data.driverId} is already assigned to ${overlap.busNumber} during those dates.`);
-        }
-        throw new Error(`Conflict: Conductor ${data.conductorId} is already assigned to ${overlap.busNumber} during those dates.`);
-      }
-
-      const payload = {
-        id: existingId || genId('ASN'),
-        busNumber,
-        driverId: String(data.driverId || ''),
-        conductorId: String(data.conductorId || ''),
-        startDate,
-        endDate,
-        notes: String(data.notes || '').trim(),
-      };
-      if (existingId) {
-        const idx = draft.assignments.findIndex((a) => a.id === existingId);
-        if (idx !== -1) draft.assignments[idx] = payload;
-      } else {
-        draft.assignments.unshift(payload);
-      }
-      const bus = draft.buses.find((b) => normalizeBusNumber(b.busNumber) === busNumber);
-      if (bus) {
-        bus.driverId = payload.driverId;
-        bus.conductorId = payload.conductorId;
-      }
-      const driver = draft.drivers.find((d) => d.id === payload.driverId);
-      if (driver) driver.assignedBusNumber = busNumber;
-      const cond = draft.conductors.find((c) => c.id === payload.conductorId);
-      if (cond) cond.assignedBusNumber = busNumber;
-
-      draft.activities.unshift({
-        id: genId('ACT'),
-        text: `${existingId ? 'Updated' : 'Created'} staff assignment for ${busNumber} (${startDate})`,
-        time: new Date().toISOString(),
-      });
-      return payload;
-    });
-    emitPublicFleet();
-    res.status(existingId ? 200 : 201).json(saved);
-  } catch (err) {
-    res.status(409).json({ message: err instanceof Error ? err.message : 'Assignment conflict.' });
-  }
-}
-
-startServer().catch((err) => {
-  console.error('Fatal server startup error:', err);
+bootstrap().catch((err) => {
+  console.error('Failed to start Go Route server:', err);
   process.exit(1);
 });

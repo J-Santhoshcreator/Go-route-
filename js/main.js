@@ -1,9 +1,26 @@
 /**
  * GoRoute Application Router & Bootstrap
- * Pure Vanilla ES6+ JavaScript — Zero frameworks.
+ * Pure HTML5, CSS3, Vanilla ES6+ JavaScript + Bootstrap 5 + Firebase Auth & Cloud Firestore.
  */
-import { hydratePublicState } from './api.js';
 import {
+  completeAuthFromEmailOtpLink,
+  hydrateAdminState,
+  hydratePublicState,
+  hydrateStaffInbox,
+  resolveAdminFromCurrentUser,
+  resolveStaffFromCurrentUser,
+  seedInitialFirestoreIfNeeded,
+} from './api.js';
+import {
+  auth,
+  clearPendingEmailLinkMeta,
+  isBootstrappedAdminEmail,
+  isCurrentUrlEmailOtpLink,
+  readPendingEmailLinkMeta,
+  subscribeAuthState,
+} from './firebase.js';
+import {
+  renderBookTicketPage,
   renderBusHomePage,
   renderContactPage,
   renderEmergencyPage,
@@ -20,9 +37,14 @@ import {
   joinAdminRoom,
   joinBusRoom,
   joinStaffRoom,
+  leaveProtectedRooms,
   onRealtimeEvent,
+  subscribeExtraTimeUpdates,
+  unsubscribeBusSeatLocks,
 } from './realtime.js';
 import {
+  clearAdminSession,
+  clearSession,
   getAdminSession,
   getOrCreateDeviceId,
   getSeenDecisions,
@@ -32,7 +54,7 @@ import {
   markDecisionSeen,
   subscribe,
 } from './store.js';
-import { closeModal, showToast } from './ui.js';
+import { closeModal, openModal, showToast } from './ui.js';
 
 const appRoot = document.getElementById('app');
 const offlineBanner = document.getElementById('offline-banner');
@@ -113,6 +135,53 @@ function isUserTypingOrModalOpen() {
   return ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName);
 }
 
+function syncTrackedRequestSubscriptions() {
+  const portal = document.body?.dataset?.portal;
+  if (portal === 'staff' || portal === 'admin') return;
+  const tracked = getTrackedRequestIds();
+  if (tracked.length) {
+    subscribeExtraTimeUpdates(tracked);
+  }
+}
+
+let restoringPortalRole = null;
+
+async function restorePortalSessionIfNeeded(targetRole) {
+  const user = auth.currentUser;
+  if (!user || restoringPortalRole === targetRole) return;
+  restoringPortalRole = targetRole;
+  try {
+    if (targetRole === 'admin') {
+      const admin = await resolveAdminFromCurrentUser(user);
+      if (admin && auth.currentUser?.uid === user.uid) {
+        await seedInitialFirestoreIfNeeded();
+        await hydrateAdminState();
+        if (auth.currentUser?.uid === user.uid) joinAdminRoom();
+      }
+    } else if (targetRole === 'staff') {
+      const staff = await resolveStaffFromCurrentUser(user);
+      if (staff && auth.currentUser?.uid === user.uid) {
+        if (isBootstrappedAdminEmail(user.email)) {
+          await seedInitialFirestoreIfNeeded();
+        }
+        await hydrateStaffInbox();
+        if (auth.currentUser?.uid === user.uid) joinStaffRoom();
+      }
+    }
+    const rawHash = window.location.hash || getDefaultPortalHash();
+    const seg0 = rawHash.replace(/^#/, '').split('?')[0].split('/').filter(Boolean)[0];
+    if (seg0 === targetRole && !isUserTypingOrModalOpen()) {
+      renderRoute({ preserveScroll: true });
+    }
+  } catch (err) {
+    console.warn('Portal session restoration error:', err?.message || err);
+  } finally {
+    if (restoringPortalRole === targetRole) {
+      restoringPortalRole = null;
+    }
+  }
+}
+
 function renderRoute({ preserveScroll = false } = {}) {
   if (!preserveScroll) {
     closeModal();
@@ -125,9 +194,17 @@ function renderRoute({ preserveScroll = false } = {}) {
     window.scrollTo({ top: 0, behavior: 'auto' });
   }
 
+  if (segments[0] !== 'book') {
+    unsubscribeBusSeatLocks();
+  }
+
   // Staff Portal
   if (segments[0] === 'staff') {
-    joinStaffRoom();
+    if (getSession()) {
+      joinStaffRoom();
+    } else if (segments[1] !== 'login' && auth.currentUser) {
+      restorePortalSessionIfNeeded('staff');
+    }
     if (segments[1] === 'login') {
       renderStaffLoginPage(appRoot, navigate);
       return;
@@ -138,12 +215,24 @@ function renderRoute({ preserveScroll = false } = {}) {
 
   // Admin Portal
   if (segments[0] === 'admin') {
-    joinAdminRoom();
+    if (getAdminSession()) {
+      joinAdminRoom();
+    } else if (segments[1] !== 'login' && auth.currentUser) {
+      restorePortalSessionIfNeeded('admin');
+    }
     if (segments[1] === 'login') {
       renderAdminLoginPage(appRoot, navigate);
       return;
     }
     renderAdminSection(appRoot, segments[1] || 'dashboard', navigate);
+    return;
+  }
+
+  // Online Concurrency-Safe Ticket Booking Page
+  if (segments[0] === 'book') {
+    syncTrackedRequestSubscriptions();
+    const initialBus = segments[1] ? decodeURIComponent(segments[1]) : '';
+    renderBookTicketPage(appRoot, initialBus, navigate);
     return;
   }
 
@@ -161,8 +250,9 @@ function renderRoute({ preserveScroll = false } = {}) {
   if (segments[0] === 'bus' && segments[1]) {
     const busNumber = decodeURIComponent(segments[1]);
     joinBusRoom(busNumber);
+    syncTrackedRequestSubscriptions();
     const sub = segments[2] || '';
-    if (sub === 'route' || sub === 'map') {
+    if (sub === 'location' || sub === 'route' || sub === 'map') {
       renderRoutePage(appRoot, busNumber);
     } else if (sub === 'extra-time') {
       renderExtraTimePage(appRoot, busNumber);
@@ -177,7 +267,14 @@ function renderRoute({ preserveScroll = false } = {}) {
     return;
   }
 
-  // Default Passenger Bus Lookup
+  // Unified Role-Based Login / Default Passenger Ticket Lookup
+  if (segments[0] === 'login') {
+    syncTrackedRequestSubscriptions();
+    renderLookupPage(appRoot, navigate);
+    return;
+  }
+
+  syncTrackedRequestSubscriptions();
   renderLookupPage(appRoot, navigate);
 }
 
@@ -187,6 +284,7 @@ window.addEventListener('offline', updateOfflineBanner);
 
 subscribe((nextState) => {
   checkPassengerNotifications(nextState);
+  syncTrackedRequestSubscriptions();
 });
 
 initRealtimeSocket();
@@ -238,8 +336,156 @@ onRealtimeEvent((evt) => {
   }
 });
 
+// Restore Firebase Auth session on reload for Staff & Admin portals
+subscribeAuthState(async (user) => {
+  const rawHash = window.location.hash || getDefaultPortalHash();
+  const path = rawHash.replace(/^#/, '').split('?')[0];
+  const segments = path.split('/').filter(Boolean);
+
+  if (!user) {
+    clearSession();
+    clearAdminSession();
+    leaveProtectedRooms();
+    if (segments[0] === 'staff' || segments[0] === 'admin') {
+      renderRoute({ preserveScroll: true });
+    }
+    return;
+  }
+
+  try {
+    if (segments[0] === 'admin') {
+      const admin = await resolveAdminFromCurrentUser(user);
+      if (admin && auth.currentUser?.uid === user.uid) {
+        await seedInitialFirestoreIfNeeded();
+        await hydrateAdminState();
+        if (auth.currentUser?.uid === user.uid) joinAdminRoom();
+        if (segments[1] === 'login') {
+          navigate('#/admin');
+          return;
+        }
+      }
+      renderRoute({ preserveScroll: true });
+    } else if (segments[0] === 'staff') {
+      const staff = await resolveStaffFromCurrentUser(user);
+      if (staff && auth.currentUser?.uid === user.uid) {
+        if (isBootstrappedAdminEmail(user.email)) {
+          await seedInitialFirestoreIfNeeded();
+        }
+        await hydrateStaffInbox();
+        if (auth.currentUser?.uid === user.uid) joinStaffRoom();
+        if (segments[1] === 'login') {
+          navigate('#/staff');
+          return;
+        }
+      }
+      renderRoute({ preserveScroll: true });
+    }
+  } catch (err) {
+    console.warn('Auth state restoration error:', err?.message || err);
+  }
+});
+
+async function handleIncomingEmailOtpLink() {
+  if (!isCurrentUrlEmailOtpLink()) return;
+  const params = new URLSearchParams(window.location.search);
+  const pendingMeta = readPendingEmailLinkMeta();
+  const hashStr = window.location.hash || '';
+  const preferredRole =
+    params.get('otpRole') === 'admin' ||
+    pendingMeta?.role === 'admin' ||
+    hashStr.startsWith('#/admin')
+      ? 'admin'
+      : 'staff';
+  const targetHash = preferredRole === 'admin' ? '#/admin' : '#/staff';
+  const cleanUrl = `${window.location.pathname}${targetHash}`;
+
+  const finishWithEmail = async (email) => {
+    const res = await completeAuthFromEmailOtpLink(email, preferredRole);
+    window.history.replaceState({}, document.title, cleanUrl);
+    showToast({
+      title: res.role === 'admin' ? 'Admin signed in' : `Welcome, ${res.session.name}`,
+      message: 'Email OTP sign-in verified.',
+      type: 'success',
+    });
+    if (res.role === 'admin') {
+      joinAdminRoom();
+      navigate('#/admin');
+    } else {
+      joinStaffRoom();
+      navigate('#/staff');
+    }
+  };
+
+  if (pendingMeta?.email) {
+    try {
+      await finishWithEmail(pendingMeta.email);
+      return;
+    } catch (err) {
+      clearPendingEmailLinkMeta();
+      window.history.replaceState({}, document.title, cleanUrl);
+      showToast({
+        title: 'Email OTP link error',
+        message: err?.message || 'Unable to verify this OTP sign-in link.',
+        type: 'danger',
+        duration: 7000,
+      });
+      return;
+    }
+  }
+
+  openModal({
+    title: 'Confirm Email to Complete Sign-In',
+    bodyHtml: `
+      <div class="stack-md">
+        <p class="text-sm text-muted">
+          Confirm the authorized ${preferredRole} email address that requested this OTP sign-in link.
+        </p>
+        <div class="form-field">
+          <label for="otp-confirm-email" class="form-label">Email ID</label>
+          <input id="otp-confirm-email" type="email" class="input" placeholder="name@goroute-transit.example" required />
+        </div>
+        <p id="otp-confirm-err" class="form-error" hidden></p>
+      </div>
+    `,
+    footerButtons: [
+      {
+        label: 'Cancel',
+        variant: 'btn--secondary',
+        onClick: () => {
+          window.history.replaceState({}, document.title, cleanUrl);
+        },
+      },
+      {
+        label: 'Complete Sign-In',
+        variant: 'btn--primary',
+        onClick: async (backdrop) => {
+          const emailVal = backdrop.querySelector('#otp-confirm-email')?.value?.trim() || '';
+          const errEl = backdrop.querySelector('#otp-confirm-err');
+          if (!emailVal) {
+            if (errEl) {
+              errEl.textContent = 'Please enter your email address.';
+              errEl.hidden = false;
+            }
+            return false;
+          }
+          try {
+            await finishWithEmail(emailVal);
+          } catch (err) {
+            if (errEl) {
+              errEl.textContent = err?.message || 'Verification failed.';
+              errEl.hidden = false;
+            }
+            return false;
+          }
+        },
+      },
+    ],
+  });
+}
+
 updateOfflineBanner();
 renderRoute();
+handleIncomingEmailOtpLink();
 
 hydratePublicState()
   .then(() => {

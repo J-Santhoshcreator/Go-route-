@@ -2,20 +2,8 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
-
-    // Global Safety Net (Default Deny)
     match /{document=**} {
       allow read, write: if false;
-    }
-
-    // Core Security Primitives
-    function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
-    }
-
-    function isValidEmailKey(email) {
-      return email is string && email.size() >= 5 && email.size() <= 200 &&
-        email.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
     }
 
     function incoming() {
@@ -30,387 +18,905 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isVerifiedEmail() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+    function isVerifiedEmailUser() {
+      return isSignedIn()
+        && request.auth.token.email != null
+        && (
+          request.auth.token.email_verified == true
+          || request.auth.token.firebase.sign_in_provider == 'password'
+        );
     }
 
-    function isOwner(userId) {
-      return isSignedIn() && request.auth.uid == userId;
+    function isVerifiedPhoneUser() {
+      return isSignedIn()
+        && request.auth.token.phone_number != null
+        && request.auth.token.firebase.sign_in_provider == 'phone';
+    }
+
+    function isVerifiedUser() {
+      return isVerifiedEmailUser() || isVerifiedPhoneUser();
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isShortStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptStr(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptNum(data, key, minVal, maxVal) {
+      return !(key in data) || data[key] == null || ((data[key] is int || data[key] is float) && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    function currentEmailKey() {
+      return request.auth.token.email.lower().replace('[^a-zA-Z0-9_\\-]', '_');
+    }
+
+    function currentPhoneKey() {
+      return 'p_' + request.auth.token.phone_number.replace('[^0-9]', '');
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedEmailUser()
+        && request.auth.token.email.lower() in ['suyambusanthosh02@gmail.com', 'r25cs074@vvcoe.org'];
     }
 
     function isAdmin() {
-      return isVerifiedEmail() && (
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
-        request.auth.token.email == 'suyambusanthosh02@gmail.com'
-      );
-    }
-
-    function isAllowedStaffEmail() {
-      return isVerifiedEmail() &&
-        request.auth.token.email is string &&
-        exists(/databases/$(database)/documents/staffEmails/$(request.auth.token.email)) &&
-        get(/databases/$(database)/documents/staffEmails/$(request.auth.token.email)).data.status == 'Active';
+      return isVerifiedUser()
+        && (
+          isBootstrappedAdmin()
+          || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        );
     }
 
     function isStaff() {
-      return isVerifiedEmail() && (
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'Staff') ||
-        isAllowedStaffEmail()
-      );
-    }
-
-    function isStaffOrAdmin() {
-      return isAdmin() || isStaff();
-    }
-
-    function isValidBusNumber(busNum) {
-      return busNum is string && busNum.size() >= 3 && busNum.size() <= 24 && busNum.matches('^[A-Z0-9\\-]+$');
-    }
-
-    // Entity Validation Blueprints
-    function isValidAdminMember(data, adminId) {
-      return data.keys().hasAll(['uid', 'email', 'role', 'createdAt']) &&
-        data.keys().hasOnly(['uid', 'email', 'role', 'createdAt']) &&
-        isValidId(data.uid) &&
-        data.uid == adminId &&
-        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
-        data.role == 'Admin' &&
-        data.createdAt is timestamp;
-    }
-
-    function isValidStaffInvite(data, emailKey) {
-      return data.keys().hasAll(['email', 'staffId', 'role', 'status', 'updatedAt']) &&
-        data.keys().hasOnly(['email', 'staffId', 'role', 'status', 'assignedBusNumber', 'updatedAt']) &&
-        isValidEmailKey(data.email) &&
-        data.email == emailKey &&
-        isValidId(data.staffId) &&
-        data.staffId.size() <= 40 &&
-        data.role == 'Staff' &&
-        data.status in ['Active', 'Inactive'] &&
-        (!('assignedBusNumber' in data) || (data.assignedBusNumber is string && data.assignedBusNumber.size() <= 24)) &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidUserProfile(data, userId) {
-      return data.keys().hasAll(['uid', 'displayName', 'role', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'displayName', 'email', 'role', 'staffId', 'createdAt', 'updatedAt']) &&
-        isValidId(data.uid) &&
-        data.uid == userId &&
-        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
-        (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
-        data.role in ['Passenger', 'Staff', 'Admin'] &&
-        (!('staffId' in data) || (data.staffId is string && data.staffId.size() <= 40)) &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidBus(data, busId) {
-      return data.keys().hasAll(['id', 'busNumber', 'type', 'origin', 'destination', 'active', 'qrActive', 'updatedAt']) &&
-        data.keys().hasOnly([
-          'id', 'busNumber', 'displayCode', 'type', 'origin', 'destination',
-          'departureTime', 'tripStatus', 'activeTripCode', 'routeId',
-          'driverId', 'conductorId', 'active', 'qrActive', 'updatedAt'
-        ]) &&
-        isValidId(data.id) &&
-        data.id == busId &&
-        isValidBusNumber(data.busNumber) &&
-        (!('displayCode' in data) || (data.displayCode is string && data.displayCode.size() >= 3 && data.displayCode.size() <= 32)) &&
-        data.type in ['Government', 'Private'] &&
-        data.origin is string && data.origin.size() >= 2 && data.origin.size() <= 120 &&
-        data.destination is string && data.destination.size() >= 2 && data.destination.size() <= 120 &&
-        (!('departureTime' in data) || (data.departureTime is string && data.departureTime.size() <= 20)) &&
-        (!('tripStatus' in data) || data.tripStatus in ['On Time', 'Boarding', 'Delayed', 'Completed']) &&
-        (!('activeTripCode' in data) || (data.activeTripCode is string && data.activeTripCode.size() <= 40)) &&
-        (!('routeId' in data) || (data.routeId is string && data.routeId.size() <= 64)) &&
-        (!('driverId' in data) || (data.driverId is string && data.driverId.size() <= 40)) &&
-        (!('conductorId' in data) || (data.conductorId is string && data.conductorId.size() <= 40)) &&
-        data.active is bool &&
-        data.qrActive is bool &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidBusLocation(data, busNum) {
-      return data.keys().hasAll(['busNumber', 'status', 'reportedByUid', 'updatedAt']) &&
-        data.keys().hasOnly(['busNumber', 'status', 'lat', 'lng', 'accuracy', 'currentLabel', 'reportedByUid', 'updatedAt']) &&
-        isValidBusNumber(data.busNumber) &&
-        data.busNumber == busNum &&
-        data.status in ['live', 'stale', 'unavailable', 'disconnected'] &&
-        (!('lat' in data) || data.lat == null || (data.lat is number && data.lat >= -90 && data.lat <= 90)) &&
-        (!('lng' in data) || data.lng == null || (data.lng is number && data.lng >= -180 && data.lng <= 180)) &&
-        (!('accuracy' in data) || data.accuracy == null || (data.accuracy is number && data.accuracy >= 0 && data.accuracy <= 100000)) &&
-        (!('currentLabel' in data) || (data.currentLabel is string && data.currentLabel.size() <= 200)) &&
-        isValidId(data.reportedByUid) &&
-        data.reportedByUid == request.auth.uid &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidRoute(data, routeId) {
-      return data.keys().hasAll(['id', 'name', 'origin', 'destination', 'distanceKm', 'stops', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'name', 'origin', 'destination', 'distanceKm', 'stops', 'updatedAt']) &&
-        isValidId(data.id) &&
-        data.id == routeId &&
-        data.name is string && data.name.size() >= 2 && data.name.size() <= 160 &&
-        data.origin is string && data.origin.size() >= 2 && data.origin.size() <= 120 &&
-        data.destination is string && data.destination.size() >= 2 && data.destination.size() <= 120 &&
-        data.distanceKm is number && data.distanceKm >= 0 && data.distanceKm <= 10000 &&
-        data.stops is list && data.stops.size() <= 60 &&
-        (data.stops.size() == 0 || data.stops[0] is map) &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidExtraTimeRequest(data, reqId) {
-      return data.keys().hasAll([
-          'requestId', 'ownerUid', 'busNumber', 'passengerName', 'passengerRef',
-          'minutesRequested', 'reason', 'status', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'requestId', 'ownerUid', 'deviceId', 'busNumber', 'passengerName', 'passengerRef',
-          'minutesRequested', 'reason', 'status', 'verificationStatus', 'staffNote',
-          'createdAt', 'updatedAt'
-        ]) &&
-        isValidId(data.requestId) &&
-        data.requestId == reqId &&
-        isValidId(data.ownerUid) &&
-        (!('deviceId' in data) || (data.deviceId is string && data.deviceId.size() >= 3 && data.deviceId.size() <= 128)) &&
-        isValidBusNumber(data.busNumber) &&
-        data.passengerName is string && data.passengerName.size() >= 2 && data.passengerName.size() <= 120 &&
-        data.passengerRef is string && data.passengerRef.size() >= 3 && data.passengerRef.size() <= 64 &&
-        data.minutesRequested is number && data.minutesRequested >= 1 && data.minutesRequested <= 60 &&
-        data.reason is string && data.reason.size() >= 5 && data.reason.size() <= 500 &&
-        data.status in ['Pending', 'Acknowledged', 'Approved', 'Declined'] &&
-        (!('verificationStatus' in data) || data.verificationStatus in ['Verified', 'Pending', 'Not Verified']) &&
-        (!('staffNote' in data) || (data.staffNote is string && data.staffNote.size() <= 500)) &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidEmergencyReport(data, reportId) {
-      return data.keys().hasAll([
-          'requestId', 'ownerUid', 'busNumber', 'category', 'passengerName',
-          'description', 'status', 'createdAt', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
-          'requestId', 'ownerUid', 'busNumber', 'category', 'passengerName',
-          'description', 'status', 'staffNote', 'createdAt', 'updatedAt'
-        ]) &&
-        isValidId(data.requestId) &&
-        data.requestId == reportId &&
-        isValidId(data.ownerUid) &&
-        isValidBusNumber(data.busNumber) &&
-        data.category is string && data.category.size() >= 3 && data.category.size() <= 100 &&
-        data.passengerName is string && data.passengerName.size() >= 1 && data.passengerName.size() <= 120 &&
-        data.description is string && data.description.size() >= 8 && data.description.size() <= 1000 &&
-        data.status in ['Pending', 'Acknowledged', 'Handled'] &&
-        (!('staffNote' in data) || (data.staffNote is string && data.staffNote.size() <= 500)) &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidContactMessage(data, msgId) {
-      return data.keys().hasAll(['id', 'ownerUid', 'name', 'email', 'topic', 'message', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'ownerUid', 'name', 'email', 'topic', 'message', 'status', 'createdAt', 'updatedAt']) &&
-        isValidId(data.id) &&
-        data.id == msgId &&
-        isValidId(data.ownerUid) &&
-        data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
-        data.email is string && data.email.size() >= 5 && data.email.size() <= 200 &&
-        data.topic is string && data.topic.size() >= 2 && data.topic.size() <= 100 &&
-        data.message is string && data.message.size() >= 10 && data.message.size() <= 2000 &&
-        data.status in ['Unread', 'Read', 'Resolved'] &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    // Connection validation document
-    match /test/{docId} {
-      allow get: if docId == 'connection';
-    }
-
-    // Trusted Admin registry
-    match /admins/{adminId} {
-      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
-      allow list: if isAdmin();
-      allow create: if isValidId(adminId) && isAdmin() &&
-        isValidAdminMember(incoming(), adminId) &&
-        incoming().createdAt == request.time;
-      allow update, delete: if false;
-    }
-
-    // Admin-managed Staff Email Allowlist (keyed by normalized lowercase email)
-    match /staffEmails/{emailKey} {
-      allow get: if isValidEmailKey(emailKey) && (
-        isAdmin() ||
-        (isVerifiedEmail() && request.auth.token.email == emailKey)
-      );
-      allow list: if isAdmin();
-      allow create: if isValidEmailKey(emailKey) && isAdmin() &&
-        isValidStaffInvite(incoming(), emailKey) &&
-        incoming().updatedAt == request.time;
-      allow update: if isValidEmailKey(emailKey) && isAdmin() &&
-        isValidStaffInvite(incoming(), emailKey) &&
-        incoming().email == existing().email &&
-        incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'staffId', 'status', 'assignedBusNumber', 'updatedAt'
-        ]);
-      allow delete: if isValidEmailKey(emailKey) && isAdmin();
-    }
-
-    // User Profiles (PII protected; self-assigned role locked to Passenger unless allowlisted in staffEmails)
-    match /users/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isAdmin();
-      allow create: if isValidId(userId) && isVerifiedEmail() &&
-        isValidUserProfile(incoming(), userId) &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        (
-          (isOwner(userId) && incoming().role == 'Passenger') ||
-          (isOwner(userId) && incoming().role == 'Staff' && isAllowedStaffEmail()) ||
+      return isVerifiedUser()
+        && (
           isAdmin()
+          || (
+            isVerifiedEmailUser()
+            && exists(/databases/$(database)/documents/staffRoster/$(currentEmailKey()))
+            && get(/databases/$(database)/documents/staffRoster/$(currentEmailKey())).data.status == 'Active'
+          )
+          || (
+            isVerifiedPhoneUser()
+            && exists(/databases/$(database)/documents/staffPhoneRoster/$(currentPhoneKey()))
+            && get(/databases/$(database)/documents/staffPhoneRoster/$(currentPhoneKey())).data.status == 'Active'
+          )
         );
-      allow update: if isValidId(userId) && isVerifiedEmail() &&
-        isValidUserProfile(incoming(), userId) &&
-        incoming().uid == existing().uid &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        (
-          (isOwner(userId) && incoming().role == existing().role &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])) ||
-          (isOwner(userId) && incoming().role == 'Staff' && isAllowedStaffEmail() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'staffId', 'updatedAt'])) ||
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'staffId', 'staffRole', 'assignedBusNumber', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && isShortStr(data.email, 3, 200)
+        && isShortStr(data.displayName, 1, 120)
+        && data.role in ['passenger', 'staff', 'admin']
+        && isOptStr(data, 'staffId', 64)
+        && isOptStr(data, 'staffRole', 32)
+        && isOptStr(data, 'assignedBusNumber', 32)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminMember(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'createdAt'])
+        && isValidId(data.uid)
+        && isShortStr(data.email, 3, 200)
+        && isShortStr(data.displayName, 1, 120)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidStaffRoster(data) {
+      return data.keys().hasAll(['emailKey', 'email', 'staffId', 'staffType', 'fullName', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['emailKey', 'email', 'staffId', 'staffType', 'fullName', 'assignedBusNumber', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.emailKey)
+        && isShortStr(data.email, 3, 200)
+        && isValidId(data.staffId)
+        && data.staffType in ['Driver', 'Conductor']
+        && isShortStr(data.fullName, 1, 120)
+        && isOptStr(data, 'assignedBusNumber', 32)
+        && data.status in ['Active', 'Inactive']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStaffPhoneRoster(data) {
+      return data.keys().hasAll(['phoneKey', 'phone', 'staffId', 'staffType', 'fullName', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['phoneKey', 'phone', 'email', 'staffId', 'staffType', 'fullName', 'assignedBusNumber', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.phoneKey)
+        && data.phoneKey.matches('^p_[0-9]+$')
+        && isShortStr(data.phone, 4, 40)
+        && isOptStr(data, 'email', 200)
+        && isValidId(data.staffId)
+        && data.staffType in ['Driver', 'Conductor']
+        && isShortStr(data.fullName, 1, 120)
+        && isOptStr(data, 'assignedBusNumber', 32)
+        && data.status in ['Active', 'Inactive']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBus(data) {
+      return data.keys().hasAll([
+          'id', 'busNumber', 'displayCode', 'type', 'origin', 'destination',
+          'departureTime', 'tripStatus', 'active', 'qrActive', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'busNumber', 'displayCode', 'type', 'origin', 'destination',
+          'departureTime', 'tripStatus', 'activeTripCode', 'routeId', 'driverId',
+          'conductorId', 'driverSummary', 'conductorSummary', 'qrPhotoUrl', 'active', 'qrActive',
+          'destinationProgress', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.busNumber)
+        && isShortStr(data.displayCode, 2, 40)
+        && data.type in ['Government', 'Private']
+        && isShortStr(data.origin, 1, 160)
+        && isShortStr(data.destination, 1, 160)
+        && isShortStr(data.departureTime, 1, 20)
+        && data.tripStatus in ['On Time', 'Boarding', 'Delayed', 'Completed']
+        && isOptStr(data, 'activeTripCode', 64)
+        && isOptStr(data, 'routeId', 128)
+        && isOptStr(data, 'driverId', 64)
+        && isOptStr(data, 'conductorId', 64)
+        && (!('driverSummary' in data) || data.driverSummary == null || data.driverSummary is map)
+        && (!('conductorSummary' in data) || data.conductorSummary == null || data.conductorSummary is map)
+        && isOptStr(data, 'qrPhotoUrl', 100000)
+        && data.active is bool
+        && data.qrActive is bool
+        && (!('destinationProgress' in data) || data.destinationProgress == null || data.destinationProgress is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLocation(data) {
+      return data.keys().hasAll(['busNumber', 'status', 'currentLabel', 'lastUpdated', 'updatedAt'])
+        && data.keys().hasOnly([
+          'busNumber', 'status', 'lat', 'lng', 'accuracy', 'currentLabel',
+          'lastUpdated', 'nextStopDistanceKm', 'nextStopEtaMin', 'updatedByUid', 'updatedAt'
+        ])
+        && isValidId(data.busNumber)
+        && data.status in ['live', 'stale', 'unavailable', 'disconnected']
+        && isOptNum(data, 'lat', -90, 90)
+        && isOptNum(data, 'lng', -180, 180)
+        && isOptNum(data, 'accuracy', 0, 50000)
+        && isShortStr(data.currentLabel, 1, 240)
+        && isShortStr(data.lastUpdated, 1, 64)
+        && isOptNum(data, 'nextStopDistanceKm', 0, 10000)
+        && isOptNum(data, 'nextStopEtaMin', 0, 10000)
+        && isOptStr(data, 'updatedByUid', 128)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLocationRecord(data) {
+      return data.keys().hasAll(['id', 'busNumber', 'lat', 'lng', 'recordedByUid', 'recordedAt'])
+        && data.keys().hasOnly(['id', 'busNumber', 'lat', 'lng', 'accuracy', 'currentLabel', 'recordedByUid', 'recordedByName', 'recordedAt'])
+        && isValidId(data.id)
+        && isValidId(data.busNumber)
+        && (data.lat is int || data.lat is float) && data.lat >= -90 && data.lat <= 90
+        && (data.lng is int || data.lng is float) && data.lng >= -180 && data.lng <= 180
+        && isOptNum(data, 'accuracy', 0, 50000)
+        && isOptStr(data, 'currentLabel', 240)
+        && isShortStr(data.recordedByUid, 1, 128)
+        && isOptStr(data, 'recordedByName', 120)
+        && data.recordedAt is timestamp;
+    }
+
+    function isValidRoute(data) {
+      return data.keys().hasAll(['id', 'name', 'origin', 'destination', 'distanceKm', 'stops', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'origin', 'destination', 'distanceKm', 'stops', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isShortStr(data.name, 1, 160)
+        && isShortStr(data.origin, 1, 160)
+        && isShortStr(data.destination, 1, 160)
+        && (data.distanceKm is int || data.distanceKm is float) && data.distanceKm >= 0 && data.distanceKm <= 20000
+        && data.stops is list && data.stops.size() <= 50
+        && (data.stops.size() == 0 || data.stops[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDriver(data) {
+      return data.keys().hasAll(['id', 'fullName', 'phone', 'email', 'licenceStatus', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'fullName', 'phone', 'email', 'licenceStatus', 'assignedBusNumber', 'photoUrl', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isShortStr(data.fullName, 1, 120)
+        && isShortStr(data.phone, 4, 40)
+        && isShortStr(data.email, 3, 200)
+        && data.licenceStatus in ['Verified', 'Pending', 'Not Verified']
+        && isOptStr(data, 'assignedBusNumber', 32)
+        && isOptStr(data, 'photoUrl', 100000)
+        && data.status in ['Active', 'Inactive']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidConductor(data) {
+      return data.keys().hasAll(['id', 'fullName', 'phone', 'email', 'status', 'verificationStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'fullName', 'phone', 'email', 'assignedBusNumber', 'photoUrl', 'status', 'verificationStatus', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isShortStr(data.fullName, 1, 120)
+        && isShortStr(data.phone, 4, 40)
+        && isShortStr(data.email, 3, 200)
+        && isOptStr(data, 'assignedBusNumber', 32)
+        && isOptStr(data, 'photoUrl', 100000)
+        && data.status in ['Active', 'Inactive']
+        && data.verificationStatus in ['Verified', 'Pending', 'Not Verified']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAssignment(data) {
+      return data.keys().hasAll(['id', 'busNumber', 'startDate', 'endDate', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'busNumber', 'driverId', 'conductorId', 'startDate', 'endDate', 'notes', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.busNumber)
+        && isOptStr(data, 'driverId', 64)
+        && isOptStr(data, 'conductorId', 64)
+        && isShortStr(data.startDate, 8, 32)
+        && isShortStr(data.endDate, 8, 32)
+        && isOptStr(data, 'notes', 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGovtTicket(data) {
+      return data.keys().hasAll(['id', 'busNumber', 'ticketId', 'passengerName', 'issuedAt', 'issuedByUid', 'createdAt'])
+        && data.keys().hasOnly(['id', 'busNumber', 'ticketId', 'passengerName', 'issuedAt', 'issuedByUid', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.busNumber)
+        && isShortStr(data.ticketId, 1, 64)
+        && isShortStr(data.passengerName, 1, 120)
+        && isShortStr(data.issuedAt, 1, 64)
+        && isShortStr(data.issuedByUid, 1, 128)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPrivateBooking(data) {
+      return data.keys().hasAll(['id', 'busNumber', 'referenceId', 'passengerName', 'addedAt', 'addedByUid', 'createdAt'])
+        && data.keys().hasOnly(['id', 'busNumber', 'referenceId', 'passengerName', 'addedAt', 'addedByUid', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.busNumber)
+        && isShortStr(data.referenceId, 1, 64)
+        && isShortStr(data.passengerName, 1, 120)
+        && isShortStr(data.addedAt, 1, 64)
+        && isShortStr(data.addedByUid, 1, 128)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidExtraTimeRequest(data) {
+      return data.keys().hasAll([
+          'requestId', 'deviceId', 'passengerRef', 'passengerName', 'busNumber',
+          'reason', 'minutesRequested', 'status', 'verificationStatus',
+          'submittedAt', 'history', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'requestId', 'deviceId', 'ownerUid', 'passengerRef', 'passengerName', 'busNumber',
+          'tripCode', 'reason', 'minutesRequested', 'status', 'verificationStatus',
+          'verificationSource', 'submittedAt', 'decidedAt', 'decidedBy', 'decidedByUid',
+          'staffNote', 'history', 'ticketInfo', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.requestId)
+        && isShortStr(data.deviceId, 1, 128)
+        && isOptStr(data, 'ownerUid', 128)
+        && isShortStr(data.passengerRef, 1, 64)
+        && isShortStr(data.passengerName, 1, 120)
+        && isValidId(data.busNumber)
+        && isOptStr(data, 'tripCode', 64)
+        && isShortStr(data.reason, 1, 600)
+        && (data.minutesRequested is int || data.minutesRequested is float) && data.minutesRequested >= 1 && data.minutesRequested <= 30
+        && data.status in ['Pending', 'Acknowledged', 'Approved', 'Declined']
+        && data.verificationStatus in ['Verified', 'Pending', 'Not Verified']
+        && isOptStr(data, 'verificationSource', 200)
+        && isShortStr(data.submittedAt, 1, 64)
+        && isOptStr(data, 'decidedAt', 64)
+        && isOptStr(data, 'decidedBy', 120)
+        && isOptStr(data, 'decidedByUid', 128)
+        && isOptStr(data, 'staffNote', 500)
+        && data.history is list && data.history.size() <= 20
+        && (data.history.size() == 0 || data.history[0] is map)
+        && (!('ticketInfo' in data) || data.ticketInfo == null || (data.ticketInfo is map && data.ticketInfo.size() <= 16))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmergencyReport(data) {
+      return data.keys().hasAll([
+          'requestId', 'deviceId', 'busNumber', 'category', 'description',
+          'passengerName', 'status', 'submittedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'requestId', 'deviceId', 'ownerUid', 'busNumber', 'category', 'description',
+          'passengerRef', 'passengerName', 'status', 'submittedAt', 'handledAt',
+          'handledBy', 'handledByUid', 'staffNote', 'ticketInfo', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.requestId)
+        && isShortStr(data.deviceId, 1, 128)
+        && isOptStr(data, 'ownerUid', 128)
+        && isValidId(data.busNumber)
+        && isShortStr(data.category, 1, 80)
+        && isShortStr(data.description, 1, 800)
+        && isOptStr(data, 'passengerRef', 64)
+        && isShortStr(data.passengerName, 1, 120)
+        && data.status in ['Pending', 'Acknowledged', 'Handled']
+        && isShortStr(data.submittedAt, 1, 64)
+        && isOptStr(data, 'handledAt', 64)
+        && isOptStr(data, 'handledBy', 120)
+        && isOptStr(data, 'handledByUid', 128)
+        && isOptStr(data, 'staffNote', 500)
+        && (!('ticketInfo' in data) || data.ticketInfo == null || (data.ticketInfo is map && data.ticketInfo.size() <= 16))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidContactMessage(data) {
+      return data.keys().hasAll(['id', 'name', 'email', 'topic', 'message', 'status', 'submittedAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'email', 'topic', 'message', 'status', 'submittedAt', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isShortStr(data.name, 1, 120)
+        && isShortStr(data.email, 3, 200)
+        && isShortStr(data.topic, 1, 80)
+        && isShortStr(data.message, 1, 1500)
+        && data.status in ['Unread', 'Read', 'Resolved']
+        && isShortStr(data.submittedAt, 1, 64)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidActivity(data) {
+      return data.keys().hasAll(['id', 'text', 'time', 'actorUid', 'createdAt'])
+        && data.keys().hasOnly(['id', 'text', 'time', 'actorUid', 'createdAt'])
+        && isValidId(data.id)
+        && isShortStr(data.text, 1, 400)
+        && isShortStr(data.time, 1, 64)
+        && isShortStr(data.actorUid, 1, 128)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidTicketLookup(data) {
+      return data.keys().hasAll(['ticketKey', 'busNumber', 'sourceType', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ticketKey', 'busNumber', 'sourceType', 'active', 'createdAt', 'updatedAt'])
+        && isValidId(data.ticketKey)
+        && isValidId(data.busNumber)
+        && data.sourceType in ['govt', 'private']
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSeatLock(data) {
+      return data.keys().hasAll(['lockId', 'busNumber', 'travelDate', 'seatNumber', 'bookingId', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['lockId', 'busNumber', 'travelDate', 'seatNumber', 'bookingId', 'status', 'seatAttributes', 'createdAt', 'updatedAt'])
+        && isValidId(data.lockId)
+        && isValidId(data.busNumber)
+        && isShortStr(data.travelDate, 10, 10)
+        && data.travelDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && isShortStr(data.seatNumber, 2, 4)
+        && data.seatNumber.matches('^[1-8][A-D]$')
+        && isValidId(data.bookingId)
+        && data.status == 'Booked'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTicketBooking(data) {
+      return data.keys().hasAll([
+          'bookingId', 'busNumber', 'busType', 'travelDate', 'departureTime',
+          'boardingStop', 'dropStop', 'seatNumbers', 'seatCount', 'farePerSeat', 'totalFare',
+          'passengerName', 'passengerPhone', 'deviceId', 'status', 'bookedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'bookingId', 'busNumber', 'busType', 'travelDate', 'departureTime',
+          'boardingStop', 'dropStop', 'seatNumbers', 'seatCount', 'farePerSeat', 'totalFare',
+          'passengerName', 'passengerPhone', 'passengerEmail', 'deviceId', 'ownerUid',
+          'paymentProvider', 'paymentStatus', 'paymentId', 'paymentOrderId', 'paymentCurrency', 'paidAt',
+          'seatAttributes', 'status', 'bookedAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.bookingId)
+        && isValidId(data.busNumber)
+        && data.busType in ['Government', 'Private']
+        && isShortStr(data.travelDate, 10, 10)
+        && data.travelDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && isShortStr(data.departureTime, 1, 20)
+        && isShortStr(data.boardingStop, 1, 160)
+        && isShortStr(data.dropStop, 1, 160)
+        && data.seatNumbers is list
+        && data.seatNumbers.size() >= 1
+        && data.seatNumbers.size() <= 4
+        && data.seatNumbers[0] is string
+        && data.seatNumbers[0].matches('^[1-8][A-D]$')
+        && (data.seatCount is int) && data.seatCount == data.seatNumbers.size()
+        && (data.farePerSeat is int || data.farePerSeat is float) && data.farePerSeat >= 0 && data.farePerSeat <= 50000
+        && (data.totalFare is int || data.totalFare is float) && data.totalFare >= 0 && data.totalFare <= 200000
+        && isShortStr(data.passengerName, 1, 120)
+        && isShortStr(data.passengerPhone, 4, 40)
+        && isOptStr(data, 'passengerEmail', 200)
+        && isShortStr(data.deviceId, 1, 128)
+        && isOptStr(data, 'ownerUid', 128)
+        && (!('paymentProvider' in data) || data.paymentProvider == null || data.paymentProvider in ['razorpay'])
+        && (!('paymentStatus' in data) || data.paymentStatus == null || data.paymentStatus in ['Paid', 'Refunded'])
+        && isOptStr(data, 'paymentId', 128)
+        && isOptStr(data, 'paymentOrderId', 128)
+        && isOptStr(data, 'paymentCurrency', 8)
+        && isOptStr(data, 'paidAt', 64)
+        && data.status in ['Confirmed', 'Cancelled']
+        && isShortStr(data.bookedAt, 1, 64)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /test/{docId} {
+      allow get: if isValidId(docId);
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isVerifiedUser() && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId)
+        && isVerifiedUser()
+        && isValidUserProfile(incoming())
+        && request.auth.uid == userId
+        && incoming().uid == userId
+        && incoming().role == 'passenger'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isVerifiedUser()
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
           isAdmin()
+          || (
+            request.auth.uid == userId
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+          )
         );
       allow delete: if isValidId(userId) && isAdmin();
     }
 
-    // Public Bus Catalog (no PII)
-    match /buses/{busId} {
-      allow get: if isValidId(busId);
-      allow list: if resource.data.active is bool;
-      allow create: if isValidId(busId) && isAdmin() &&
-        isValidBus(incoming(), busId) &&
-        incoming().updatedAt == request.time;
-      allow update: if isValidId(busId) && isAdmin() &&
-        isValidBus(incoming(), busId) &&
-        incoming().id == existing().id &&
-        incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'busNumber', 'displayCode', 'type', 'origin', 'destination',
-          'departureTime', 'tripStatus', 'activeTripCode', 'routeId',
-          'driverId', 'conductorId', 'active', 'qrActive', 'updatedAt'
-        ]);
-      allow delete: if isValidId(busId) && isAdmin();
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && isVerifiedUser() && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId)
+        && isAdmin()
+        && isValidAdminMember(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(userId) && isAdmin();
     }
 
-    // Live Bus GPS Telemetry (written by authenticated staff/admin, readable by passengers)
+    match /staffRoster/{emailKey} {
+      allow get: if isValidId(emailKey)
+        && isVerifiedEmailUser()
+        && (
+          isAdmin()
+          || emailKey == currentEmailKey()
+          || (resource != null && existing().email.lower() == request.auth.token.email.lower())
+        );
+      allow list: if isAdmin();
+      allow create: if isValidId(emailKey)
+        && isAdmin()
+        && isValidStaffRoster(incoming())
+        && incoming().emailKey == emailKey
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(emailKey)
+        && isAdmin()
+        && isValidStaffRoster(incoming())
+        && incoming().emailKey == existing().emailKey
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(emailKey) && isAdmin();
+    }
+
+    match /staffPhoneRoster/{phoneKey} {
+      allow get: if isValidId(phoneKey)
+        && isVerifiedUser()
+        && (
+          isAdmin()
+          || (isVerifiedPhoneUser() && phoneKey == currentPhoneKey())
+        );
+      allow list: if isAdmin();
+      allow create: if isValidId(phoneKey)
+        && isAdmin()
+        && isValidStaffPhoneRoster(incoming())
+        && incoming().phoneKey == phoneKey
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(phoneKey)
+        && isAdmin()
+        && isValidStaffPhoneRoster(incoming())
+        && incoming().phoneKey == existing().phoneKey
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(phoneKey) && isAdmin();
+    }
+
+    match /buses/{busNumber} {
+      allow get: if isValidId(busNumber);
+      allow list: if isStaff() || existing().active == true;
+      allow create: if isValidId(busNumber)
+        && isAdmin()
+        && isValidBus(incoming())
+        && incoming().busNumber == busNumber
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(busNumber)
+        && isAdmin()
+        && isValidBus(incoming())
+        && incoming().busNumber == existing().busNumber
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(busNumber) && isAdmin();
+    }
+
     match /locations/{busNumber} {
-      allow get: if isValidBusNumber(busNumber);
-      allow list: if resource.data.busNumber is string;
-      allow create: if isValidBusNumber(busNumber) && isStaffOrAdmin() &&
-        isValidBusLocation(incoming(), busNumber) &&
-        incoming().updatedAt == request.time;
-      allow update: if isValidBusNumber(busNumber) && isStaffOrAdmin() &&
-        isValidBusLocation(incoming(), busNumber) &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'status', 'lat', 'lng', 'accuracy', 'currentLabel', 'reportedByUid', 'updatedAt'
-        ]) &&
-        incoming().updatedAt == request.time;
-      allow delete: if isValidBusNumber(busNumber) && isAdmin();
+      allow get: if isValidId(busNumber);
+      allow list: if isStaff() || existing().status in ['live', 'stale', 'unavailable', 'disconnected'];
+      allow create: if isValidId(busNumber)
+        && isStaff()
+        && isValidLocation(incoming())
+        && incoming().busNumber == busNumber
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/buses/$(busNumber));
+      allow update: if isValidId(busNumber)
+        && isStaff()
+        && isValidLocation(incoming())
+        && incoming().busNumber == existing().busNumber
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'lat', 'lng', 'accuracy', 'currentLabel',
+            'lastUpdated', 'nextStopDistanceKm', 'nextStopEtaMin', 'updatedByUid', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(busNumber) && isAdmin();
     }
 
-    // Transit Routes (no PII)
+    match /locationRecords/{recordId} {
+      allow get: if isValidId(recordId) && isStaff();
+      allow list: if isStaff();
+      allow create: if isValidId(recordId)
+        && isStaff()
+        && isValidLocationRecord(incoming())
+        && incoming().id == recordId
+        && incoming().recordedByUid == request.auth.uid
+        && incoming().recordedAt == request.time
+        && exists(/databases/$(database)/documents/buses/$(incoming().busNumber));
+      allow update: if false;
+      allow delete: if isValidId(recordId) && isAdmin();
+    }
+
     match /routes/{routeId} {
       allow get: if isValidId(routeId);
-      allow list: if resource.data.name is string;
-      allow create: if isValidId(routeId) && isAdmin() &&
-        isValidRoute(incoming(), routeId) &&
-        incoming().updatedAt == request.time;
-      allow update: if isValidId(routeId) && isAdmin() &&
-        isValidRoute(incoming(), routeId) &&
-        incoming().id == existing().id &&
-        incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'origin', 'destination', 'distanceKm', 'stops', 'updatedAt'
-        ]);
+      allow list: if isStaff() || existing().distanceKm >= 0;
+      allow create: if isValidId(routeId)
+        && isAdmin()
+        && isValidRoute(incoming())
+        && incoming().id == routeId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(routeId)
+        && isAdmin()
+        && isValidRoute(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
       allow delete: if isValidId(routeId) && isAdmin();
     }
 
-    // Extra-Time Requests (Owner-isolated for passengers, staff/admin reviewable)
+    match /drivers/{driverId} {
+      allow get: if isValidId(driverId)
+        && isVerifiedUser()
+        && (
+          isAdmin()
+          || (isVerifiedEmailUser() && resource != null && existing().email.lower() == request.auth.token.email.lower())
+          || (
+            isVerifiedPhoneUser()
+            && exists(/databases/$(database)/documents/staffPhoneRoster/$(currentPhoneKey()))
+            && get(/databases/$(database)/documents/staffPhoneRoster/$(currentPhoneKey())).data.staffId == driverId
+          )
+        );
+      allow list: if isAdmin();
+      allow create: if isValidId(driverId)
+        && isAdmin()
+        && isValidDriver(incoming())
+        && incoming().id == driverId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(driverId)
+        && isVerifiedUser()
+        && isValidDriver(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isVerifiedEmailUser()
+            && existing().email.lower() == request.auth.token.email.lower()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'updatedAt'])
+          )
+          || (
+            isVerifiedPhoneUser()
+            && exists(/databases/$(database)/documents/staffPhoneRoster/$(currentPhoneKey()))
+            && get(/databases/$(database)/documents/staffPhoneRoster/$(currentPhoneKey())).data.staffId == driverId
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(driverId) && isAdmin();
+    }
+
+    match /conductors/{conductorId} {
+      allow get: if isValidId(conductorId)
+        && isVerifiedUser()
+        && (
+          isAdmin()
+          || (isVerifiedEmailUser() && resource != null && existing().email.lower() == request.auth.token.email.lower())
+          || (
+            isVerifiedPhoneUser()
+            && exists(/databases/$(database)/documents/staffPhoneRoster/$(currentPhoneKey()))
+            && get(/databases/$(database)/documents/staffPhoneRoster/$(currentPhoneKey())).data.staffId == conductorId
+          )
+        );
+      allow list: if isAdmin();
+      allow create: if isValidId(conductorId)
+        && isAdmin()
+        && isValidConductor(incoming())
+        && incoming().id == conductorId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(conductorId)
+        && isVerifiedUser()
+        && isValidConductor(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isVerifiedEmailUser()
+            && existing().email.lower() == request.auth.token.email.lower()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'updatedAt'])
+          )
+          || (
+            isVerifiedPhoneUser()
+            && exists(/databases/$(database)/documents/staffPhoneRoster/$(currentPhoneKey()))
+            && get(/databases/$(database)/documents/staffPhoneRoster/$(currentPhoneKey())).data.staffId == conductorId
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(conductorId) && isAdmin();
+    }
+
+    match /assignments/{assignmentId} {
+      allow get: if isValidId(assignmentId) && isStaff();
+      allow list: if isStaff();
+      allow create: if isValidId(assignmentId)
+        && isAdmin()
+        && isValidAssignment(incoming())
+        && incoming().id == assignmentId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/buses/$(incoming().busNumber));
+      allow update: if isValidId(assignmentId)
+        && isAdmin()
+        && isValidAssignment(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(assignmentId) && isAdmin();
+    }
+
+    match /govtTicketFeed/{feedId} {
+      allow get: if isValidId(feedId) && isStaff();
+      allow list: if isStaff();
+      allow create: if isValidId(feedId)
+        && isStaff()
+        && isValidGovtTicket(incoming())
+        && incoming().id == feedId
+        && incoming().issuedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/buses/$(incoming().busNumber));
+      allow update: if false;
+      allow delete: if isValidId(feedId) && isAdmin();
+    }
+
+    match /privateBookings/{bookingId} {
+      allow get: if isValidId(bookingId) && isStaff();
+      allow list: if isStaff();
+      allow create: if isValidId(bookingId)
+        && isStaff()
+        && isValidPrivateBooking(incoming())
+        && incoming().id == bookingId
+        && incoming().addedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/buses/$(incoming().busNumber));
+      allow update: if false;
+      allow delete: if isValidId(bookingId) && isAdmin();
+    }
+
     match /extraTimeRequests/{requestId} {
-      allow get: if isValidId(requestId) && isSignedIn() &&
-        (existing().ownerUid == request.auth.uid || isStaffOrAdmin());
-      allow list: if isSignedIn() &&
-        (resource.data.ownerUid == request.auth.uid || isStaffOrAdmin());
-      allow create: if isValidId(requestId) && isVerifiedEmail() &&
-        isValidExtraTimeRequest(incoming(), requestId) &&
-        incoming().ownerUid == request.auth.uid &&
-        incoming().status == 'Pending' &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
-      allow update: if isValidId(requestId) && isVerifiedEmail() &&
-        isValidExtraTimeRequest(incoming(), requestId) &&
-        incoming().requestId == existing().requestId &&
-        incoming().ownerUid == existing().ownerUid &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        (
-          isAdmin() ||
-          (isStaff() && existing().status in ['Pending', 'Acknowledged'] &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'verificationStatus', 'staffNote', 'updatedAt'
-            ]))
+      allow get: if isValidId(requestId);
+      allow list: if isStaff() || (isVerifiedUser() && existing().ownerUid == request.auth.uid);
+      allow create: if isValidId(requestId)
+        && isValidExtraTimeRequest(incoming())
+        && incoming().requestId == requestId
+        && incoming().status == 'Pending'
+        && incoming().verificationStatus == 'Pending'
+        && (!('ownerUid' in incoming()) || incoming().ownerUid == null || (isSignedIn() && incoming().ownerUid == request.auth.uid))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/buses/$(incoming().busNumber));
+      allow update: if isValidId(requestId)
+        && isStaff()
+        && isValidExtraTimeRequest(incoming())
+        && incoming().requestId == existing().requestId
+        && incoming().busNumber == existing().busNumber
+        && incoming().deviceId == existing().deviceId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            !(existing().status in ['Approved', 'Declined'])
+            && incoming().decidedByUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'decidedAt', 'decidedBy', 'decidedByUid', 'staffNote', 'history', 'updatedAt'])
+          )
+          || (
+            !(existing().status in ['Approved', 'Declined'])
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly(['verificationStatus', 'verificationSource', 'history', 'updatedAt'])
+          )
         );
       allow delete: if isValidId(requestId) && isAdmin();
     }
 
-    // Emergency Reports (Owner-isolated, staff/admin actionable)
-    match /emergencyReports/{reportId} {
-      allow get: if isValidId(reportId) && isSignedIn() &&
-        (existing().ownerUid == request.auth.uid || isStaffOrAdmin());
-      allow list: if isSignedIn() &&
-        (resource.data.ownerUid == request.auth.uid || isStaffOrAdmin());
-      allow create: if isValidId(reportId) && isVerifiedEmail() &&
-        isValidEmergencyReport(incoming(), reportId) &&
-        incoming().ownerUid == request.auth.uid &&
-        incoming().status == 'Pending' &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
-      allow update: if isValidId(reportId) && isVerifiedEmail() &&
-        isValidEmergencyReport(incoming(), reportId) &&
-        incoming().requestId == existing().requestId &&
-        incoming().ownerUid == existing().ownerUid &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        (
-          isAdmin() ||
-          (isStaff() && existing().status != 'Handled' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'staffNote', 'updatedAt']))
+    match /emergencyReports/{requestId} {
+      allow get: if isValidId(requestId);
+      allow list: if isStaff() || (isVerifiedUser() && existing().ownerUid == request.auth.uid);
+      allow create: if isValidId(requestId)
+        && isValidEmergencyReport(incoming())
+        && incoming().requestId == requestId
+        && isShortStr(incoming().passengerRef, 1, 64)
+        && incoming().status == 'Pending'
+        && (!('ownerUid' in incoming()) || incoming().ownerUid == null || (isSignedIn() && incoming().ownerUid == request.auth.uid))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/buses/$(incoming().busNumber));
+      allow update: if isValidId(requestId)
+        && isStaff()
+        && isValidEmergencyReport(incoming())
+        && incoming().requestId == existing().requestId
+        && incoming().busNumber == existing().busNumber
+        && incoming().deviceId == existing().deviceId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            existing().status != 'Handled'
+            && incoming().handledByUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'handledAt', 'handledBy', 'handledByUid', 'staffNote', 'updatedAt'])
+          )
         );
-      allow delete: if isValidId(reportId) && isAdmin();
+      allow delete: if isValidId(requestId) && isAdmin();
     }
 
-    // Contact Messages (Strict PII Isolation)
     match /contactMessages/{messageId} {
-      allow get: if isValidId(messageId) && isSignedIn() &&
-        (existing().ownerUid == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() &&
-        (resource.data.ownerUid == request.auth.uid || isAdmin());
-      allow create: if isValidId(messageId) && isVerifiedEmail() &&
-        isValidContactMessage(incoming(), messageId) &&
-        incoming().ownerUid == request.auth.uid &&
-        incoming().status == 'Unread' &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
-      allow update: if isValidId(messageId) && isAdmin() &&
-        isValidContactMessage(incoming(), messageId) &&
-        incoming().id == existing().id &&
-        incoming().ownerUid == existing().ownerUid &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow get: if isValidId(messageId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(messageId)
+        && isValidContactMessage(incoming())
+        && incoming().id == messageId
+        && incoming().status == 'Unread'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(messageId)
+        && isAdmin()
+        && isValidContactMessage(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
       allow delete: if isValidId(messageId) && isAdmin();
+    }
+
+    match /activities/{activityId} {
+      allow get: if isValidId(activityId) && isStaff();
+      allow list: if isStaff();
+      allow create: if isValidId(activityId)
+        && isStaff()
+        && isValidActivity(incoming())
+        && incoming().id == activityId
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(activityId) && isAdmin();
+    }
+
+    match /ticketLookups/{ticketKey} {
+      allow get: if isValidId(ticketKey);
+      allow list: if isStaff();
+      allow create: if isValidId(ticketKey)
+        && isValidTicketLookup(incoming())
+        && incoming().ticketKey == ticketKey
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/buses/$(incoming().busNumber))
+        && (
+          isStaff()
+          || (
+            incoming().active == true
+            && existsAfter(/databases/$(database)/documents/ticketBookings/$(ticketKey))
+            && getAfter(/databases/$(database)/documents/ticketBookings/$(ticketKey)).data.busNumber == incoming().busNumber
+          )
+        );
+      allow update: if isValidId(ticketKey)
+        && isStaff()
+        && isValidTicketLookup(incoming())
+        && incoming().ticketKey == existing().ticketKey
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/buses/$(incoming().busNumber));
+      allow delete: if isValidId(ticketKey) && isAdmin();
+    }
+
+    match /seatLocks/{lockId} {
+      allow get: if isValidId(lockId);
+      allow list: if isStaff() || existing().status == 'Booked';
+      allow create: if isValidId(lockId)
+        && isValidSeatLock(incoming())
+        && incoming().lockId == lockId
+        && lockId == (incoming().busNumber + '_' + incoming().travelDate + '_' + incoming().seatNumber)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/ticketBookings/$(incoming().bookingId))
+        && getAfter(/databases/$(database)/documents/ticketBookings/$(incoming().bookingId)).data.busNumber == incoming().busNumber
+        && getAfter(/databases/$(database)/documents/ticketBookings/$(incoming().bookingId)).data.travelDate == incoming().travelDate
+        && incoming().seatNumber in getAfter(/databases/$(database)/documents/ticketBookings/$(incoming().bookingId)).data.seatNumbers;
+      allow update: if false;
+      allow delete: if isValidId(lockId) && isAdmin();
+    }
+
+    match /ticketBookings/{bookingId} {
+      allow get: if isValidId(bookingId);
+      allow list: if isStaff() || (isVerifiedUser() && existing().ownerUid == request.auth.uid);
+      allow create: if isValidId(bookingId)
+        && isValidTicketBooking(incoming())
+        && incoming().bookingId == bookingId
+        && incoming().status == 'Confirmed'
+        && (!('ownerUid' in incoming()) || incoming().ownerUid == null || (isSignedIn() && incoming().ownerUid == request.auth.uid))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/buses/$(incoming().busNumber))
+        && existsAfter(/databases/$(database)/documents/ticketLookups/$(bookingId))
+        && existsAfter(/databases/$(database)/documents/seatLocks/$(incoming().busNumber + '_' + incoming().travelDate + '_' + incoming().seatNumbers[0]));
+      allow update: if isValidId(bookingId)
+        && isAdmin()
+        && isValidTicketBooking(incoming())
+        && incoming().bookingId == existing().bookingId
+        && incoming().busNumber == existing().busNumber
+        && incoming().travelDate == existing().travelDate
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'passengerName', 'passengerPhone', 'totalFare', 'seatAttributes', 'updatedAt']);
+      allow delete: if isValidId(bookingId) && isAdmin();
     }
   }
 }

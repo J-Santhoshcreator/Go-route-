@@ -102,3 +102,95 @@ export function formatLocationStatus(status) {
   };
   return allowed[String(status || '').toLowerCase()] || 'Unavailable';
 }
+
+export function normalizeTicketKey(value) {
+  return String(value || '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '')
+    .replace(/[^A-Z0-9_-]/g, '')
+    .slice(0, 64);
+}
+
+export function getInitials(name) {
+  const parts = String(name || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (!parts.length) return 'GR';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+export function renderStaffAvatar({ photoUrl = '', fullName = 'Staff', size = 48, className = '' } = {}) {
+  const cleanUrl = String(photoUrl || '').trim();
+  const initials = getInitials(fullName);
+  const style = `width:${size}px; height:${size}px;`;
+  return `
+    <span class="staff-avatar ${className}" style="${style}" aria-hidden="true">
+      <span class="staff-avatar__initials">${escapeHtml(initials)}</span>
+      ${
+        cleanUrl
+          ? `<img class="staff-avatar__img" src="${escapeHtml(cleanUrl)}" alt="${escapeHtml(fullName)}" loading="lazy" onerror="this.remove()" />`
+          : ''
+      }
+    </span>
+  `;
+}
+
+export function compressImageFileToDataUrl(file, { maxSize = 200, quality = 0.82, maxChars = 90000 } = {}) {
+  return new Promise((resolve, reject) => {
+    if (!file || !String(file.type || '').startsWith('image/')) {
+      reject(new Error('Please select a valid image file (PNG, JPG, WebP).'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Unable to read the selected image file.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Unable to decode the selected image file.'));
+      img.onload = () => {
+        const ratio = Math.min(1, maxSize / Math.max(img.width || 1, img.height || 1));
+        const width = Math.max(1, Math.round((img.width || maxSize) * ratio));
+        const height = Math.max(1, Math.round((img.height || maxSize) * ratio));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Image processing is unavailable in this browser.'));
+          return;
+        }
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+
+        let dataUrl = canvas.toDataURL('image/webp', quality);
+        if (!dataUrl.startsWith('data:image/webp') || dataUrl.length > maxChars) {
+          dataUrl = canvas.toDataURL('image/jpeg', Math.min(quality, 0.76));
+        }
+        if (dataUrl.length > maxChars) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.55);
+        }
+        if (dataUrl.length > maxChars) {
+          reject(new Error('Image is still too large after compression. Choose a smaller photo.'));
+          return;
+        }
+        resolve(dataUrl);
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+export function downloadDataUrlFile(filename, dataUrl) {
+  const link = document.createElement('a');
+  link.href = dataUrl;
+  link.download = filename;
+  link.rel = 'noopener';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+

@@ -1,23 +1,23 @@
 # GoRoute Firestore Security Specification (Phase 0)
 
 ## 1. Data Invariants
-1. **Identity Integrity**: Every user-owned document (`users`, `extraTimeRequests`, `emergencyReports`, `contactMessages`) must set `ownerUid == request.auth.uid` on creation and preserve `ownerUid` as immutable on updates.
-2. **Role Separation & No Self-Escalation**: Standard users creating `/users/{userId}` can only assign `role: 'Passenger'`, unless their verified email is explicitly registered as `'Active'` in `/staffEmails/{emailKey}` by an administrator. Elevated `Staff` and `Admin` roles are stored in trusted collections (`/admins/{uid}`, `/staffEmails/{emailKey}`, and admin-managed `/users/{userId}`) and verified via `email_verified == true`.
-3. **Referential Consistency**: `extraTimeRequests` and `emergencyReports` must reference an existing `/buses/{busId}` or valid bus number format (`^[A-Z0-9\-]+$`) and enforce strict payload size bounds.
-4. **Terminal State Locking**: Once an `ExtraTimeRequest` reaches `Approved` or `Declined`, or an `EmergencyReport` reaches `Handled`, non-admin users cannot overwrite or reopen it.
-5. **Temporal Integrity**: All `createdAt` and `updatedAt` timestamps on Firestore writes must match `request.time`, with `createdAt` immutable after creation.
-6. **PII Isolation**: User emails (`contactMessages`, `users`) are readable only by the document owner or verified admins.
+1. **Strict Role Isolation**: Only authenticated staff/admin accounts (`Google Sign-In` with `email_verified == true` or `Email/Password` accounts managed by the administrator) listed in `/admins/{uid}` or matching the bootstrapped admin emails (`suyambusanthosh02@gmail.com`, `r25cs074@vvcoe.org`) can manage fleet resources (`buses`, `routes`, `drivers`, `conductors`, `assignments`, `staffRoster`) or read/resolve `contactMessages`.
+2. **Self-Assigned Role Prevention**: Users creating `/users/{uid}` must have `role == 'passenger'` unless admin-provisioned, and cannot modify `role`, `staffId`, `staffRole`, or `assignedBusNumber`.
+3. **PII & Ticket Enumeration Isolation**: Raw staff emails and phone numbers reside in `/drivers/{driverId}` and `/conductors/{conductorId}` (readable only by admins or the matching staff email owner). Public `/buses/{busNumber}` holds only masked non-PII `driverSummary` and `conductorSummary`. Passenger ticket login uses exact-match `get` on `/ticketLookups/{ticketKey}` (`allow list: if isStaff()`) to prevent scraping.
+4. **Orphaned Write & Media Payload Guard**: `locations`, `locationRecords`, `assignments`, `govtTicketFeed`, `privateBookings`, `extraTimeRequests`, `emergencyReports`, and `ticketLookups` require `exists(/databases/$(database)/documents/buses/$(busNumber))`. Staff/QR photo fields (`photoUrl`, `qrPhotoUrl`) are strictly capped at `100,000` characters.
+5. **Terminal State Locking**: Once `extraTimeRequests.status` is `Approved` or `Declined`, non-admin staff cannot overwrite the decision; once `emergencyReports.status` is `Handled`, non-admin staff cannot reopen it.
+6. **Temporal Integrity**: All `createdAt` and `updatedAt` / `recordedAt` server timestamps must equal `request.time`.
 
-## 2. Dirty Dozen Adversarial Payloads
-1. Unauthenticated write to `/buses/bus-1` -> Expect `PERMISSION_DENIED`.
-2. Non-admin setting `role: 'Admin'` during `/users/{uid}` creation -> Expect `PERMISSION_DENIED`.
-3. Shadow update adding `isAdmin: true` or `extraField: 1` on `/extraTimeRequests/{id}` -> Expect `PERMISSION_DENIED`.
-4. Spoofed `ownerUid` belonging to another user on `extraTimeRequests` create -> Expect `PERMISSION_DENIED`.
-5. Unverified email (`email_verified: false`) attempting admin mutation -> Expect `PERMISSION_DENIED`.
-6. Oversized `reason` (> 500 chars) or oversized ID (> 128 chars) -> Expect `PERMISSION_DENIED`.
-7. Client-forged `createdAt` timestamp not equal to `request.time` -> Expect `PERMISSION_DENIED`.
-8. Non-owner reading another passenger's `contactMessages` document -> Expect `PERMISSION_DENIED`.
-9. Modifying an already `Approved` extra-time request as non-admin -> Expect `PERMISSION_DENIED`.
-10. Blanket list query on `contactMessages` by non-admin -> Expect `PERMISSION_DENIED`.
-11. Mutating `ownerUid` during an `update` -> Expect `PERMISSION_DENIED`.
-12. Writing invalid `lat`/`lng` types (string instead of number) to `/locations/{busNumber}` -> Expect `PERMISSION_DENIED`.
+## 2. The "Dirty Dozen" Payloads (Expected: `PERMISSION_DENIED`)
+1. **Self-Admin Escalation**: Passenger writes `/users/{uid}` with `role: 'admin'`.
+2. **Unverified Admin Email Spoof**: User with `email_verified: false` reads `/drivers/{id}` or writes `/buses/{busNumber}`.
+3. **Shadow Ghost Field Injection**: Staff updates `/extraTimeRequests/{id}` injecting `isVerifiedOverride: true`.
+4. **ID Poisoning**: Creating `/buses/TN01$bad!id` or an ID > 128 chars.
+5. **Unauthenticated PII Read**: Unauthenticated client gets `/drivers/DRV-101` or lists `/contactMessages`.
+6. **Orphaned Extra-Time Request**: Submitting `/extraTimeRequests/{id}` for non-existent bus `UNKNOWN999`.
+7. **State Shortcutting**: Passenger updates `/extraTimeRequests/{id}` directly to `status: 'Approved'`.
+8. **Post-Terminal Mutation**: Non-admin staff modifies an already `Approved` extra-time request.
+9. **Client Timestamp Forgery**: Creating `/contactMessages/{id}` with a backdated `createdAt` not matching `request.time`.
+10. **Immutable Field Overwrite**: Staff mutates `busNumber` or `deviceId` during an `/extraTimeRequests/{id}` update.
+11. **Value Poisoning**: Submitting `lat: 999` or a 10KB string in `extraTimeRequests.reason`.
+12. **Blanket Query Scraping**: Unauthenticated client attempts `list` on `/extraTimeRequests` or `/emergencyReports`.

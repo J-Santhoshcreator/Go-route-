@@ -29,27 +29,9 @@ function loadState() {
 
 let state = loadState();
 
-// Server-verified Bearer tokens held strictly in JS memory (never localStorage/sessionStorage)
-let staffAuthToken = null;
-let adminAuthToken = null;
+// Firebase-authenticated sessions held strictly in JS memory (never localStorage/sessionStorage)
 let currentStaffSession = null;
 let currentAdminSession = null;
-
-export function getStaffToken() {
-  return staffAuthToken;
-}
-
-export function setStaffToken(token) {
-  staffAuthToken = token || null;
-}
-
-export function getAdminToken() {
-  return adminAuthToken;
-}
-
-export function setAdminToken(token) {
-  adminAuthToken = token || null;
-}
 
 export function getState() {
   return state;
@@ -72,6 +54,7 @@ export function setState(updater, { silent = false } = {}) {
 export function addActivity(text) {
   setState(
     (draft) => {
+      draft.activities = draft.activities || [];
       draft.activities.unshift({
         id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
         text,
@@ -89,15 +72,14 @@ export function subscribe(listener) {
   return () => listeners.delete(listener);
 }
 
-// In-memory Staff session (tokens never saved to browser storage)
+// In-memory Staff session (auth credentials never saved to browser storage)
 export function getSession() {
   return currentStaffSession;
 }
 
-export function saveSession(session, token = undefined) {
+export function saveSession(session) {
   if (!session) {
     currentStaffSession = null;
-    staffAuthToken = null;
     return;
   }
   currentStaffSession = {
@@ -105,29 +87,25 @@ export function saveSession(session, token = undefined) {
     name: session.name,
     role: session.role,
     email: session.email,
-    phone: session.phone,
-    assignedBusNumber: session.assignedBusNumber,
+    phone: session.phone || '',
+    assignedBusNumber: session.assignedBusNumber || '',
     uid: session.uid || null,
-    loginAt: session.loginAt,
+    loginAt: session.loginAt || new Date().toISOString(),
   };
-  if (token !== undefined) {
-    staffAuthToken = token;
-  }
 }
 
 export function clearSession() {
-  saveSession(null, null);
+  currentStaffSession = null;
 }
 
-// In-memory Admin session (tokens never saved to browser storage)
+// In-memory Admin session (auth credentials never saved to browser storage)
 export function getAdminSession() {
   return currentAdminSession;
 }
 
-export function saveAdminSession(session, token = undefined) {
+export function saveAdminSession(session) {
   if (!session) {
     currentAdminSession = null;
-    adminAuthToken = null;
     return;
   }
   currentAdminSession = {
@@ -136,15 +114,62 @@ export function saveAdminSession(session, token = undefined) {
     role: session.role || 'Admin',
     email: session.email || null,
     uid: session.uid || null,
-    loginAt: session.loginAt,
+    loginAt: session.loginAt || new Date().toISOString(),
   };
-  if (token !== undefined) {
-    adminAuthToken = token;
-  }
 }
 
 export function clearAdminSession() {
-  saveAdminSession(null, null);
+  currentAdminSession = null;
+}
+
+const PASSENGER_SESSION_KEY = 'goroute_passenger_ticket_session_v1';
+
+export function getPassengerSession() {
+  try {
+    const raw = sessionStorage.getItem(PASSENGER_SESSION_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function savePassengerSession(session) {
+  if (!session) {
+    clearPassengerSession();
+    return null;
+  }
+  const clean = {
+    ticketNumber: String(session.ticketNumber || '').trim().toUpperCase(),
+    busNumber: String(session.busNumber || '').trim().toUpperCase(),
+    busDisplayCode: String(session.busDisplayCode || '').trim(),
+    busType: String(session.busType || '').trim(),
+    origin: String(session.origin || '').trim(),
+    destination: String(session.destination || '').trim(),
+    departureTime: String(session.departureTime || '').trim(),
+    passengerName: String(session.passengerName || '').trim(),
+    travelDate: String(session.travelDate || '').trim(),
+    boardingStop: String(session.boardingStop || '').trim(),
+    dropStop: String(session.dropStop || '').trim(),
+    seatNumbers: Array.isArray(session.seatNumbers) ? session.seatNumbers : [],
+    farePerSeat: session.farePerSeat ?? null,
+    totalFare: session.totalFare ?? null,
+    sourceType: session.sourceType || 'ticket',
+    loginAt: session.loginAt || new Date().toISOString(),
+  };
+  try {
+    sessionStorage.setItem(PASSENGER_SESSION_KEY, JSON.stringify(clean));
+  } catch {
+    // ignore storage errors
+  }
+  return clean;
+}
+
+export function clearPassengerSession() {
+  try {
+    sessionStorage.removeItem(PASSENGER_SESSION_KEY);
+  } catch {
+    // ignore storage errors
+  }
 }
 
 window.addEventListener('storage', (event) => {
@@ -223,29 +248,26 @@ export function getOrCreateDeviceId() {
   }
 }
 
-const STAFF_AUTH_KEY = 'goroute_staff_auth_v1';
+const SAVED_BOOKINGS_KEY = 'goroute_saved_bookings_v1';
 
-export function getStaffAuthVerifier(staffId) {
+export function getSavedBookings() {
   try {
-    const raw = localStorage.getItem(STAFF_AUTH_KEY);
-    const map = raw ? JSON.parse(raw) : {};
-    return map[String(staffId || '').trim().toUpperCase()] || null;
+    const raw = localStorage.getItem(SAVED_BOOKINGS_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    return Array.isArray(list) ? list : [];
   } catch {
-    return null;
+    return [];
   }
 }
 
-export function saveStaffAuthVerifier(staffId, verifier) {
+export function addSavedBooking(booking) {
+  if (!booking?.bookingId) return;
   try {
-    const raw = localStorage.getItem(STAFF_AUTH_KEY);
-    const map = raw ? JSON.parse(raw) : {};
-    map[String(staffId || '').trim().toUpperCase()] = {
-      salt: verifier.salt,
-      hash: verifier.hash,
-      updatedAt: new Date().toISOString(),
-    };
-    localStorage.setItem(STAFF_AUTH_KEY, JSON.stringify(map));
+    const list = getSavedBookings().filter((b) => b.bookingId !== booking.bookingId);
+    list.unshift(booking);
+    localStorage.setItem(SAVED_BOOKINGS_KEY, JSON.stringify(list.slice(0, 20)));
   } catch {
-    // ignore
+    // ignore storage quota errors
   }
 }
+

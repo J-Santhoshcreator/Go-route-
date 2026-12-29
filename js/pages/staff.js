@@ -6,21 +6,21 @@
 import { APP_CONFIG } from '../config.js';
 import {
   changeStaffPassword,
-  claimStaffPassword,
   getBusDetailsSync,
   hydrateStaffInbox,
-  loginStaff,
-  loginStaffWithFirebase,
   logoutStaffSession,
   pushStaffLiveLocation,
+  requestStaffPasswordResetEmail,
   staffAddPrivateBooking,
   staffIssueGovtTicket,
   updateEmergencyStatus,
   updateExtraTimeStatus,
   updateStaffProfile,
 } from '../api.js';
+import { hasPasswordProvider } from '../firebase.js';
 import { icons } from '../icons.js';
 import { getSession, getState } from '../store.js';
+import { renderUnifiedLoginCard } from './login.js';
 import {
   openModal,
   renderBrand,
@@ -79,8 +79,8 @@ function renderStaffShell(activeSection, session, contentHtml) {
             <a href="#/staff/verification" class="s-nav__link ${activeSection === 'verification' ? 'is-active' : ''}">Verification</a>
             <a href="#/staff/profile" class="s-nav__link ${activeSection === 'profile' ? 'is-active' : ''}">Profile</a>
           </nav>
-          <div class="row-wrap s-hide-mobile" style="flex-wrap:nowrap;">
-            <a href="#/" class="s-nav__link">Passenger View</a>
+          <div class="row-wrap" style="flex-wrap:nowrap; flex-shrink:0;">
+            <a href="#/" class="s-nav__link s-hide-mobile">Passenger View</a>
             <button type="button" id="staff-logout-btn" class="btn btn--secondary btn--sm">Sign Out</button>
           </div>
         </div>
@@ -103,150 +103,34 @@ function wireLogout(root, navigate) {
   });
 }
 
-/* ---------- 7.1 Staff Login (NO hardcoded credentials displayed) ---------- */
+/* ---------- 7.1 Staff Login (Unified Role-Based Login: Email/Password or Google) ---------- */
 export function renderStaffLoginPage(root, navigate) {
-  let claimMode = false;
-
-  const drawLogin = (prefillId = '') => {
-    root.innerHTML = `
-      <div class="s-login-page">
-        <div class="s-login-card">
-          <div class="s-login-card__head">
-            ${renderBrand({ href: '#/' })}
-            <h1 class="s-login-card__title">${claimMode ? 'Claim Staff Account' : 'Staff Sign In'}</h1>
-            <p class="s-login-card__desc">
-              ${
-                claimMode
-                  ? 'First-time setup: enter your assigned Staff ID and choose a password (min 6 characters).'
-                  : 'Access your assigned bus trip, passenger requests, GPS sharing, and emergency alerts.'
-              }
-            </p>
-          </div>
-
-          <form id="staff-login-form" class="stack-md" novalidate>
-            <div class="form-field">
-              <label for="st-id" class="form-label">Staff ID</label>
-              <input id="st-id" name="staffId" type="text" class="input mono" autocomplete="username" value="${escapeHtml(prefillId)}" required />
-            </div>
-
-            <div class="form-field">
-              <label for="st-pw" class="form-label">${claimMode ? 'Create Password (min 6 chars)' : 'Password'}</label>
-              <div class="input-with-action">
-                <input id="st-pw" name="password" type="password" class="input" autocomplete="${claimMode ? 'new-password' : 'current-password'}" required />
-                <button type="button" id="toggle-pw-btn" class="input-with-action__btn" aria-label="Show password">
-                  ${icons.eye(17)}
-                </button>
-              </div>
-            </div>
-
-            <div id="staff-login-err" class="alert alert--danger" role="alert" hidden>
-              ${icons.xCircle(17)}
-              <span id="staff-login-err-text"></span>
-            </div>
-
-            <button type="submit" id="staff-signin-btn" class="btn btn--navy btn--lg btn--block">
-              ${claimMode ? 'Set Password & Sign In' : 'Sign In'}
-            </button>
-          </form>
-
-          <div class="stack-sm mt-4">
-            <button type="button" id="staff-google-btn" class="btn btn--secondary btn--block">
-              ${icons.shield(16)}
-              <span>Sign in with Google (Firebase)</span>
-            </button>
-            <button type="button" id="staff-toggle-claim-btn" class="btn btn--ghost btn--sm btn--block">
-              ${claimMode ? 'Already set a password? Back to Sign In' : 'First-time staff user? Set your password'}
-            </button>
-          </div>
-
-          <hr class="divider" />
-          <div class="row-between text-xs text-muted">
-            <a href="#/">Back to Passenger Portal</a>
-            <a href="#/contact">Need help?</a>
-          </div>
+  root.innerHTML = `
+    <div class="s-login-page">
+      <div class="s-login-card">
+        <div id="unified-staff-login"></div>
+        <hr class="divider" />
+        <div class="row-between text-xs text-muted">
+          <a href="#/">Back to Passenger Portal</a>
+          <a href="#/contact">Need help?</a>
         </div>
       </div>
-    `;
+    </div>
+  `;
 
-    const pwInput = root.querySelector('#st-pw');
-    const toggleBtn = root.querySelector('#toggle-pw-btn');
-    toggleBtn.addEventListener('click', () => {
-      const showing = pwInput.type === 'text';
-      pwInput.type = showing ? 'password' : 'text';
-      toggleBtn.innerHTML = showing ? icons.eye(17) : icons.eyeOff(17);
-      toggleBtn.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
-    });
-
-    const form = root.querySelector('#staff-login-form');
-    const errBox = root.querySelector('#staff-login-err');
-    const errText = root.querySelector('#staff-login-err-text');
-    const submitBtn = root.querySelector('#staff-signin-btn');
-
-    root.querySelector('#staff-toggle-claim-btn').addEventListener('click', () => {
-      claimMode = !claimMode;
-      drawLogin(form.staffId.value.trim());
-    });
-
-    root.querySelector('#staff-google-btn').addEventListener('click', async (e) => {
-      const btn = e.currentTarget;
-      errBox.hidden = true;
-      setButtonLoading(btn, true, 'Connecting Google...');
-      try {
-        const session = await loginStaffWithFirebase();
-        showToast({ title: `Welcome, ${session.name}`, message: `Signed in via Google (${session.role}).`, type: 'success' });
-        navigate('#/staff');
-      } catch (err) {
-        errText.textContent = err.message || 'Google sign-in failed.';
-        errBox.hidden = false;
-      } finally {
-        setButtonLoading(btn, false);
-      }
-    });
-
-    form.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      errBox.hidden = true;
-      const staffId = form.staffId.value.trim();
-      const password = form.password.value;
-      if (!staffId || !password) {
-        errText.textContent = 'Please enter both your Staff ID and password.';
-        errBox.hidden = false;
-        return;
-      }
-      setButtonLoading(submitBtn, true, claimMode ? 'Setting password...' : 'Signing in...');
-      try {
-        const session = claimMode
-          ? await claimStaffPassword(staffId, password)
-          : await loginStaff(staffId, password);
-        showToast({ title: `Welcome, ${session.name}`, message: `${session.role} portal ready.`, type: 'success' });
-        navigate('#/staff');
-      } catch (err) {
-        if (err.payload?.needsClaim && !claimMode) {
-          claimMode = true;
-          drawLogin(staffId);
-          const nextErrBox = root.querySelector('#staff-login-err');
-          const nextErrText = root.querySelector('#staff-login-err-text');
-          if (nextErrBox && nextErrText) {
-            nextErrText.textContent = err.message;
-            nextErrBox.hidden = false;
-          }
-          return;
-        }
-        errText.textContent = err.message || 'Authentication failed. Please try again.';
-        errBox.hidden = false;
-      } finally {
-        setButtonLoading(submitBtn, false);
-      }
-    });
-  };
-
-  drawLogin();
+  renderUnifiedLoginCard({
+    container: root.querySelector('#unified-staff-login'),
+    defaultRole: 'staff',
+    navigate,
+    compact: true,
+  });
 }
 
 /* ---------- Main Staff Router Entry ---------- */
 export function renderStaffSection(root, section, navigate) {
   const session = getSession();
   if (!session) {
+    hydratedStaffId = null;
     renderStaffLoginPage(root, navigate);
     return;
   }
@@ -287,7 +171,7 @@ function renderStaffDashboard(root, session, navigate) {
   const targetBusNum = geoState.busNumber || session.assignedBusNumber || s.buses[0]?.busNumber || '';
   const bus = targetBusNum ? getBusDetailsSync(targetBusNum) : null;
   const connStatus = navigator.onLine
-    ? APP_CONFIG.MODE === 'api'
+    ? ['api', 'firebase'].includes(APP_CONFIG.MODE)
       ? 'Connected · Live'
       : 'Online'
     : 'Offline';
@@ -956,6 +840,8 @@ function renderEmergencyInbox(root, session, navigate) {
 
 /* ---------- 7.6 Staff Profile ---------- */
 function renderStaffProfile(root, session, navigate) {
+  const passwordLinked = hasPasswordProvider();
+
   root.innerHTML = renderStaffShell(
     'profile',
     session,
@@ -979,8 +865,8 @@ function renderStaffProfile(root, session, navigate) {
             <input id="sp-name" name="name" class="input" value="${escapeHtml(session.name)}" required />
           </div>
           <div class="form-field">
-            <label for="sp-email" class="form-label">Email address</label>
-            <input id="sp-email" name="email" type="email" class="input" value="${escapeHtml(session.email || '')}" required />
+            <label for="sp-email" class="form-label">Staff Email ID</label>
+            <input id="sp-email" name="email" type="email" class="input" value="${escapeHtml(session.email || '')}" readonly />
           </div>
           <div class="form-field">
             <label for="sp-phone" class="form-label">Contact number</label>
@@ -993,23 +879,58 @@ function renderStaffProfile(root, session, navigate) {
           <button type="submit" id="sp-save-btn" class="btn btn--primary">Save Profile</button>
         </form>
 
-        <form id="staff-pw-form" class="card stack-md">
-          <h2 class="card__title">Change Password</h2>
-          <p class="text-xs text-muted">Passwords are never displayed or stored in browser storage.</p>
-          <div class="form-field">
-            <label for="sp-cur-pw" class="form-label">Current password</label>
-            <input id="sp-cur-pw" name="currentPassword" type="password" class="input" autocomplete="current-password" required />
+        <section class="card stack-md">
+          <div class="card__header" style="margin-bottom:0;">
+            <h2 class="card__title">Account Security</h2>
+            <span class="badge ${passwordLinked ? 'badge--success' : 'badge--neutral'}">
+              ${passwordLinked ? 'Password Linked' : 'Google / Apple / OTP'}
+            </span>
           </div>
-          <div class="form-field">
-            <label for="sp-new-pw" class="form-label">New password (min 8 chars)</label>
-            <input id="sp-new-pw" name="newPassword" type="password" class="input" autocomplete="new-password" required />
+          <p class="text-sm text-muted">
+            Your staff identity is verified by Firebase Authentication. Passwords can only be updated here after signing in.
+          </p>
+          <div class="kv-list">
+            <div>
+              <div class="kv-item__label">Verified Email</div>
+              <div class="kv-item__value">${escapeHtml(session.email || 'Not set')}</div>
+            </div>
+            <div>
+              <div class="kv-item__label">Staff ID / Role</div>
+              <div class="kv-item__value mono">${escapeHtml(session.staffId)} · ${escapeHtml(session.role)}</div>
+            </div>
           </div>
-          <div class="form-field">
-            <label for="sp-cfm-pw" class="form-label">Confirm new password</label>
-            <input id="sp-cfm-pw" name="confirmPassword" type="password" class="input" autocomplete="new-password" required />
-          </div>
-          <button type="submit" id="sp-pw-btn" class="btn btn--secondary">Update Password</button>
-        </form>
+
+          ${
+            passwordLinked
+              ? `<form id="staff-change-password-form" class="stack-sm" novalidate>
+                  <div class="form-field">
+                    <label for="sp-cur-pwd" class="form-label">Current Password</label>
+                    <input id="sp-cur-pwd" name="currentPassword" type="password" class="input" autocomplete="current-password" required />
+                  </div>
+                  <div class="form-field">
+                    <label for="sp-new-pwd" class="form-label">New Password</label>
+                    <input id="sp-new-pwd" name="newPassword" type="password" class="input" autocomplete="new-password" placeholder="At least 6 characters" required />
+                  </div>
+                  <div class="form-field">
+                    <label for="sp-confirm-pwd" class="form-label">Confirm New Password</label>
+                    <input id="sp-confirm-pwd" name="confirmPassword" type="password" class="input" autocomplete="new-password" required />
+                  </div>
+                  <p id="sp-pwd-err" class="form-error" hidden></p>
+                  <div class="row-wrap">
+                    <button type="submit" id="sp-pwd-btn" class="btn btn--primary">${icons.lock(15)}<span>Update Password</span></button>
+                    <button type="button" id="sp-reset-email-btn" class="btn btn--secondary">Send Reset Email</button>
+                  </div>
+                </form>`
+              : `<div class="stack-sm">
+                  <p class="text-xs text-muted">
+                    If Email/Password sign-in is enabled for your account in Firebase Authentication, you can send a password link to your verified inbox.
+                  </p>
+                  <div>
+                    <button type="button" id="sp-reset-email-btn" class="btn btn--secondary">${icons.mail(15)}<span>Send Password Reset Email</span></button>
+                  </div>
+                </div>`
+          }
+        </section>
       </div>
     `
   );
@@ -1030,10 +951,9 @@ function renderStaffProfile(root, session, navigate) {
     try {
       await updateStaffProfile({
         name: form.name.value,
-        email: form.email.value,
         phone: form.phone.value,
       });
-      showToast({ title: 'Profile updated', message: 'Changes saved.', type: 'success' });
+      showToast({ title: 'Profile updated', message: 'Changes saved to Cloud Firestore.', type: 'success' });
     } catch (err) {
       showToast({ title: 'Update failed', message: err.message, type: 'danger' });
     } finally {
@@ -1041,38 +961,79 @@ function renderStaffProfile(root, session, navigate) {
     }
   });
 
-  root.querySelector('#staff-pw-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const form = e.currentTarget;
-    if (form.newPassword.value !== form.confirmPassword.value) {
-      showToast({ title: 'Passwords do not match', message: 'Re-enter your new password.', type: 'warning' });
-      return;
-    }
-    const btn = root.querySelector('#sp-pw-btn');
-    setButtonLoading(btn, true, 'Updating...');
-    try {
-      const res = await changeStaffPassword(form.currentPassword.value, form.newPassword.value);
-      form.reset();
-      showToast({ title: 'Password validated', message: res.message, type: 'info' });
-    } catch (err) {
-      showToast({ title: 'Cannot update password', message: err.message, type: 'danger' });
-    } finally {
-      setButtonLoading(btn, false);
-    }
-  });
+  const pwdForm = root.querySelector('#staff-change-password-form');
+  if (pwdForm) {
+    pwdForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const errEl = root.querySelector('#sp-pwd-err');
+      const btn = root.querySelector('#sp-pwd-btn');
+      errEl.hidden = true;
+      const currentPassword = pwdForm.currentPassword.value;
+      const newPassword = pwdForm.newPassword.value;
+      const confirmPassword = pwdForm.confirmPassword.value;
+
+      if (newPassword !== confirmPassword) {
+        errEl.textContent = 'New password and confirmation do not match.';
+        errEl.hidden = false;
+        return;
+      }
+
+      setButtonLoading(btn, true, 'Updating...');
+      try {
+        await changeStaffPassword({ currentPassword, newPassword });
+        pwdForm.reset();
+        showToast({ title: 'Password updated', message: 'Your account password has been changed.', type: 'success' });
+      } catch (err) {
+        errEl.textContent = err?.message || 'Unable to update password.';
+        errEl.hidden = false;
+      } finally {
+        setButtonLoading(btn, false);
+      }
+    });
+  }
+
+  const resetBtn = root.querySelector('#sp-reset-email-btn');
+  if (resetBtn) {
+    resetBtn.addEventListener('click', async () => {
+      setButtonLoading(resetBtn, true, 'Sending...');
+      try {
+        const res = await requestStaffPasswordResetEmail();
+        showToast({
+          title: 'Reset email sent',
+          message: `Password reset instructions sent to ${res.email}.`,
+          type: 'success',
+        });
+      } catch (err) {
+        showToast({ title: 'Failed to send reset link', message: err?.message || 'Try again later.', type: 'danger' });
+      } finally {
+        setButtonLoading(resetBtn, false);
+      }
+    });
+  }
 }
 
 /* ---------- 7.7 Passenger Verification (Private List + Government Ticket Machine Feed) ---------- */
 function renderVerificationSection(root, session, navigate) {
-  const assignedBus = session.assignedBusNumber ? getBusDetailsSync(session.assignedBusNumber) : null;
+  const assignedBusNumber = normalizeBusNumber(session.assignedBusNumber);
+  const assignedBus = assignedBusNumber ? getBusDetailsSync(assignedBusNumber) : null;
   let activeMode = assignedBus?.type === 'Private' ? 'private' : 'govt';
 
   const draw = () => {
     const s = getState();
-    const govtBuses = s.buses.filter((b) => b.type === 'Government');
-    const privateBuses = s.buses.filter((b) => b.type === 'Private');
-    const tickets = s.govtTicketFeed || [];
-    const bookings = s.privateBookings || [];
+    const matchesAssignedBus = (busNum) =>
+      Boolean(assignedBusNumber) && normalizeBusNumber(busNum) === assignedBusNumber;
+
+    const govtBuses = s.buses.filter(
+      (b) => b.type === 'Government' && matchesAssignedBus(b.busNumber)
+    );
+    const privateBuses = s.buses.filter(
+      (b) => b.type === 'Private' && matchesAssignedBus(b.busNumber)
+    );
+    const tickets = (s.govtTicketFeed || []).filter((t) => matchesAssignedBus(t.busNumber));
+    const bookings = (s.privateBookings || []).filter((b) => matchesAssignedBus(b.busNumber));
+    const onlineBookings = (s.ticketBookings || []).filter((bk) => matchesAssignedBus(bk.busNumber));
+
+    const busLabel = assignedBus ? `${assignedBus.displayCode || assignedBus.busNumber}` : 'Unassigned';
 
     const matchingRequestStatus = (busNum, refId) => {
       const match = (s.extraTimeRequests || []).find(
@@ -1089,14 +1050,19 @@ function renderVerificationSection(root, session, navigate) {
       `
         <div class="s-page-head">
           <div>
-            <h1 class="s-page-title">Passenger Verification</h1>
+            <h1 class="s-page-title">Passenger Verification · <span class="mono">${escapeHtml(busLabel)}</span></h1>
             <p class="s-page-sub">
-              Private buses verify against the passenger booking list. Government buses automatically receive conductor ticket-machine records and auto-verify matching passenger requests.
+              ${
+                assignedBusNumber
+                  ? `Showing ticket-machine records and passenger verification lists for your assigned bus (${escapeHtml(busLabel)}) only.`
+                  : 'No bus is currently assigned to your staff profile. Records appear here once an administrator assigns a bus.'
+              }
             </p>
           </div>
           <div class="segmented" role="tablist" aria-label="Verification source">
             <button type="button" class="segmented__btn ${activeMode === 'govt' ? 'is-active' : ''}" data-ver-tab="govt">Government Ticket Feed</button>
             <button type="button" class="segmented__btn ${activeMode === 'private' ? 'is-active' : ''}" data-ver-tab="private">Private Passenger List</button>
+            <button type="button" class="segmented__btn ${activeMode === 'online' ? 'is-active' : ''}" data-ver-tab="online">Online Seat Bookings</button>
           </div>
         </div>
 
@@ -1105,7 +1071,7 @@ function renderVerificationSection(root, session, navigate) {
             ? `<div class="s-inbox-grid">
                 <section class="card stack-md">
                   <div class="card__header" style="margin-bottom:0;">
-                    <h2 class="card__title">Ticket Machine Records</h2>
+                    <h2 class="card__title">Ticket Machine Records (${escapeHtml(busLabel)})</h2>
                     <span class="badge badge--govt">${tickets.length} issued</span>
                   </div>
                   <div class="table-wrap">
@@ -1132,7 +1098,11 @@ function renderVerificationSection(root, session, navigate) {
                                   </tr>`
                                 )
                                 .join('')
-                            : `<tr><td colspan="4" style="text-align:center; padding:24px; color:var(--color-text-secondary);">No ticket-machine records received yet.</td></tr>`
+                            : `<tr><td colspan="4" style="text-align:center; padding:24px; color:var(--color-text-secondary);">${
+                                assignedBusNumber
+                                  ? `No ticket-machine records received yet for ${escapeHtml(busLabel)}.`
+                                  : 'Assign a bus to view ticket-machine records.'
+                              }</td></tr>`
                         }
                       </tbody>
                     </table>
@@ -1144,15 +1114,15 @@ function renderVerificationSection(root, session, navigate) {
                     <h2 class="card__title">Issue Ticket (Conductor Machine)</h2>
                   </div>
                   <p class="text-xs text-muted">
-                    Records a ticket issued by the conductor's ticket machine. It appears immediately on the staff page and automatically verifies matching passenger requests.
+                    Records a ticket issued by the conductor's ticket machine for your assigned bus and automatically verifies matching passenger requests.
                   </p>
                   <div class="form-field">
-                    <label for="tk-bus" class="form-label">Government Bus</label>
+                    <label for="tk-bus" class="form-label">Assigned Government Bus</label>
                     <select id="tk-bus" name="busNumber" class="select" required>
                       ${
                         govtBuses.length
-                          ? govtBuses.map((b) => `<option value="${escapeHtml(b.busNumber)}" ${normalizeBusNumber(session.assignedBusNumber) === normalizeBusNumber(b.busNumber) ? 'selected' : ''}>${escapeHtml(b.displayCode || b.busNumber)} — ${escapeHtml(b.origin)}</option>`).join('')
-                          : `<option value="">No government buses available</option>`
+                          ? govtBuses.map((b) => `<option value="${escapeHtml(b.busNumber)}" selected>${escapeHtml(b.displayCode || b.busNumber)} — ${escapeHtml(b.origin)}</option>`).join('')
+                          : `<option value="">${assignedBusNumber ? 'Assigned bus is not a Government bus' : 'No bus assigned'}</option>`
                       }
                     </select>
                   </div>
@@ -1168,72 +1138,133 @@ function renderVerificationSection(root, session, navigate) {
                   <button type="submit" id="tk-submit-btn" class="btn btn--primary" ${govtBuses.length ? '' : 'disabled'}>Record Issued Ticket</button>
                 </form>
               </div>`
-            : `<div class="s-inbox-grid">
-                <section class="card stack-md">
+            : activeMode === 'private'
+              ? `<div class="s-inbox-grid">
+                  <section class="card stack-md">
+                    <div class="card__header" style="margin-bottom:0;">
+                      <h2 class="card__title">Private Bus Passenger List (${escapeHtml(busLabel)})</h2>
+                      <span class="badge badge--private">${bookings.length} booked</span>
+                    </div>
+                    <div class="table-wrap">
+                      <table class="table">
+                        <thead>
+                          <tr>
+                            <th>Booking Ref</th>
+                            <th>Passenger Name</th>
+                            <th>Bus</th>
+                            <th>Request Match</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          ${
+                            bookings.length
+                              ? bookings
+                                  .map(
+                                    (b) => `
+                                    <tr>
+                                      <td class="mono font-semibold">${escapeHtml(b.referenceId)}</td>
+                                      <td>${escapeHtml(b.passengerName)}</td>
+                                      <td class="mono">${escapeHtml(b.busNumber)}</td>
+                                      <td class="text-xs text-muted">${escapeHtml(matchingRequestStatus(b.busNumber, b.referenceId))}</td>
+                                    </tr>`
+                                  )
+                                  .join('')
+                              : `<tr><td colspan="4" style="text-align:center; padding:24px; color:var(--color-text-secondary);">${
+                                  assignedBusNumber
+                                    ? `No private passenger bookings listed yet for ${escapeHtml(busLabel)}.`
+                                    : 'Assign a bus to view private passenger bookings.'
+                                }</td></tr>`
+                          }
+                        </tbody>
+                      </table>
+                    </div>
+                  </section>
+
+                  <form id="add-booking-form" class="card stack-md" novalidate>
+                    <div class="card__header" style="margin-bottom:0;">
+                      <h2 class="card__title">Add Booking Record</h2>
+                    </div>
+                    <p class="text-xs text-muted">
+                      Add a confirmed booking reference for your assigned private bus to verify passengers automatically when they submit requests.
+                    </p>
+                    <div class="form-field">
+                      <label for="bk-bus" class="form-label">Assigned Private Bus</label>
+                      <select id="bk-bus" name="busNumber" class="select" required>
+                        ${
+                          privateBuses.length
+                            ? privateBuses.map((b) => `<option value="${escapeHtml(b.busNumber)}" selected>${escapeHtml(b.displayCode || b.busNumber)} — ${escapeHtml(b.origin)}</option>`).join('')
+                            : `<option value="">${assignedBusNumber ? 'Assigned bus is not a Private bus' : 'No bus assigned'}</option>`
+                        }
+                      </select>
+                    </div>
+                    <div class="form-field">
+                      <label for="bk-ref" class="form-label">Booking Reference ID</label>
+                      <input id="bk-ref" name="referenceId" class="input mono" required placeholder="e.g. BKG-8842-310" />
+                    </div>
+                    <div class="form-field">
+                      <label for="bk-name" class="form-label">Passenger Name</label>
+                      <input id="bk-name" name="passengerName" class="input" required placeholder="Passenger full name" />
+                    </div>
+                    <p id="bk-err" class="form-error" hidden></p>
+                    <button type="submit" id="bk-submit-btn" class="btn btn--primary" ${privateBuses.length ? '' : 'disabled'}>Add to Passenger List</button>
+                  </form>
+                </div>`
+              : `<section class="card stack-md">
                   <div class="card__header" style="margin-bottom:0;">
-                    <h2 class="card__title">Private Bus Passenger List</h2>
-                    <span class="badge badge--private">${bookings.length} booked</span>
+                    <h2 class="card__title">Online Seat Bookings (${escapeHtml(busLabel)})</h2>
+                    <span class="badge badge--success tabular">${onlineBookings.length} total</span>
                   </div>
                   <div class="table-wrap">
                     <table class="table">
                       <thead>
                         <tr>
                           <th>Booking Ref</th>
-                          <th>Passenger Name</th>
-                          <th>Bus</th>
+                          <th>Passenger</th>
+                          <th>Bus &amp; Date</th>
+                          <th>Locked Seat(s)</th>
+                          <th>Status</th>
                           <th>Request Match</th>
                         </tr>
                       </thead>
                       <tbody>
                         ${
-                          bookings.length
-                            ? bookings
+                          onlineBookings.length
+                            ? onlineBookings
                                 .map(
-                                  (b) => `
+                                  (bk) => `
                                   <tr>
-                                    <td class="mono font-semibold">${escapeHtml(b.referenceId)}</td>
-                                    <td>${escapeHtml(b.passengerName)}</td>
-                                    <td class="mono">${escapeHtml(b.busNumber)}</td>
-                                    <td class="text-xs text-muted">${escapeHtml(matchingRequestStatus(b.busNumber, b.referenceId))}</td>
+                                    <td class="mono font-semibold">${escapeHtml(bk.bookingId)}</td>
+                                    <td>
+                                      <div class="font-medium">${escapeHtml(bk.passengerName)}</div>
+                                      <div class="text-xs text-muted tabular">${escapeHtml(bk.passengerPhone || '')}</div>
+                                    </td>
+                                    <td>
+                                      <div class="mono">${escapeHtml(bk.busNumber)}</div>
+                                      <div class="text-xs text-muted tabular">${escapeHtml(bk.travelDate)}</div>
+                                    </td>
+                                    <td class="mono font-semibold">${escapeHtml((bk.seatNumbers || []).join(', '))}</td>
+                                    <td>
+                                      <span class="badge ${bk.status === 'Cancelled' ? 'badge--danger' : 'badge--success'}">${escapeHtml(bk.status || 'Confirmed')}</span>
+                                      ${
+                                        bk.paymentProvider
+                                          ? `<div class="text-xs text-muted mt-1">${escapeHtml(String(bk.paymentProvider).toUpperCase())} · ${escapeHtml(bk.paymentStatus || 'Paid')}</div>`
+                                          : ''
+                                      }
+                                    </td>
+                                    <td class="text-xs text-muted">${escapeHtml(matchingRequestStatus(bk.busNumber, bk.bookingId))}</td>
                                   </tr>`
                                 )
                                 .join('')
-                            : `<tr><td colspan="4" style="text-align:center; padding:24px; color:var(--color-text-secondary);">No private passenger bookings listed yet.</td></tr>`
+                            : `<tr><td colspan="6" style="text-align:center; padding:24px; color:var(--color-text-secondary);">${
+                                assignedBusNumber
+                                  ? `No online seat bookings recorded yet for ${escapeHtml(busLabel)}.`
+                                  : 'Assign a bus to view online seat bookings.'
+                              }</td></tr>`
                         }
                       </tbody>
                     </table>
                   </div>
-                </section>
-
-                <form id="add-booking-form" class="card stack-md" novalidate>
-                  <div class="card__header" style="margin-bottom:0;">
-                    <h2 class="card__title">Add Booking Record</h2>
-                  </div>
-                  <p class="text-xs text-muted">
-                    Add a confirmed booking reference to verify private bus passengers automatically when they submit requests.
-                  </p>
-                  <div class="form-field">
-                    <label for="bk-bus" class="form-label">Private Bus</label>
-                    <select id="bk-bus" name="busNumber" class="select" required>
-                      ${
-                        privateBuses.length
-                          ? privateBuses.map((b) => `<option value="${escapeHtml(b.busNumber)}" ${normalizeBusNumber(session.assignedBusNumber) === normalizeBusNumber(b.busNumber) ? 'selected' : ''}>${escapeHtml(b.displayCode || b.busNumber)} — ${escapeHtml(b.origin)}</option>`).join('')
-                          : `<option value="">No private buses available</option>`
-                      }
-                    </select>
-                  </div>
-                  <div class="form-field">
-                    <label for="bk-ref" class="form-label">Booking Reference ID</label>
-                    <input id="bk-ref" name="referenceId" class="input mono" required placeholder="e.g. BKG-8842-310" />
-                  </div>
-                  <div class="form-field">
-                    <label for="bk-name" class="form-label">Passenger Name</label>
-                    <input id="bk-name" name="passengerName" class="input" required placeholder="Passenger full name" />
-                  </div>
-                  <p id="bk-err" class="form-error" hidden></p>
-                  <button type="submit" id="bk-submit-btn" class="btn btn--primary" ${privateBuses.length ? '' : 'disabled'}>Add to Passenger List</button>
-                </form>
-              </div>`
+                </section>`
         }
       `
     );

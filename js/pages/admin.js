@@ -5,6 +5,8 @@
  * Routes (with stop add/edit/delete/reorder), QR Codes, and Assignments (with conflict prevention).
  */
 import {
+  adminCancelTicketBooking,
+  adminUpdateTicketBooking,
   adminDeleteAssignment,
   adminDeleteBus,
   adminDeleteConductor,
@@ -13,34 +15,34 @@ import {
   adminDeleteRoute,
   adminSaveAssignment,
   adminSaveBus,
+  adminSaveBusQrPhoto,
   adminSaveConductor,
   adminSaveDriver,
   adminSaveRoute,
   adminToggleBusActive,
   adminToggleQr,
   adminUpdateContactMessageStatus,
-  getAdminBootstrapStatus,
   hydrateAdminState,
-  loginAdmin,
-  loginAdminWithFirebase,
   logoutAdminSession,
-  setupAdminPassword,
 } from '../api.js';
 import { icons } from '../icons.js';
 import { getAdminSession, getState } from '../store.js';
+import { renderUnifiedLoginCard } from './login.js';
 import {
   generateBusQrSvg,
   openModal,
   renderBrand,
-  setButtonLoading,
   showConfirmModal,
   showToast,
 } from '../ui.js';
 import {
+  compressImageFileToDataUrl,
+  downloadDataUrlFile,
   downloadTextFile,
   escapeHtml,
   formatDateTime,
   normalizeBusNumber,
+  renderStaffAvatar,
   statusBadgeClass,
   todayISO,
 } from '../utils.js';
@@ -53,6 +55,7 @@ const SIDEBAR_ITEMS = [
   { key: 'routes', label: 'Routes', href: '#/admin/routes', icon: 'route' },
   { key: 'qr-codes', label: 'QR Codes', href: '#/admin/qr-codes', icon: 'qr' },
   { key: 'assignments', label: 'Assignments', href: '#/admin/assignments', icon: 'calendar' },
+  { key: 'bookings', label: 'Bookings', href: '#/admin/bookings', icon: 'ticket' },
   { key: 'messages', label: 'Contact Messages', href: '#/admin/messages', icon: 'mail' },
 ];
 
@@ -64,6 +67,7 @@ const PAGE_TITLES = {
   routes: 'Route Management',
   'qr-codes': 'QR Code Management',
   assignments: 'Staff Assignments',
+  bookings: 'Ticket Bookings & Seat Locks',
   messages: 'Contact Messages',
 };
 
@@ -108,7 +112,7 @@ function renderAdminShell(activeKey, contentHtml) {
             <h1 class="a-topbar__title">${escapeHtml(PAGE_TITLES[activeKey] || 'Admin Portal')}</h1>
           </div>
           <div class="a-topbar__right">
-            <span class="demo-chip s-hide-mobile">Live Backend</span>
+            <span class="demo-chip s-hide-mobile">Cloud Firestore</span>
             <div class="a-profile">
               <span class="a-profile__avatar" aria-hidden="true">AD</span>
               <span class="a-profile__name font-medium">${escapeHtml(admin?.adminId || 'Fleet Admin')}</span>
@@ -139,55 +143,12 @@ function wireShellControls(root, navigate) {
   });
 }
 
-/* ---------- Admin Login Gate (Password Setup / Sign In + Firebase Google Sign-In) ---------- */
+/* ---------- Admin Login Gate (Unified Role-Based Login: Email/Password or Google) ---------- */
 export function renderAdminLoginPage(root, navigate) {
-  let setupMode = false;
-
   root.innerHTML = `
     <div class="s-login-page">
       <div class="s-login-card">
-        <div class="s-login-card__head">
-          ${renderBrand({ href: '#/' })}
-          <h1 class="s-login-card__title" id="admin-auth-title">Admin Sign In</h1>
-          <p class="s-login-card__desc" id="admin-auth-desc">Sign in with your administrator credentials to manage buses, staff, routes, QR codes, and messages.</p>
-        </div>
-
-        <form id="admin-login-form" class="stack-md" novalidate>
-          <div class="form-field">
-            <label for="adm-id" class="form-label">Admin ID</label>
-            <input id="adm-id" name="adminId" type="text" class="input mono" autocomplete="username" placeholder="ADMIN-01" required />
-          </div>
-
-          <div class="form-field">
-            <label for="adm-pw" class="form-label" id="admin-pw-label">Password</label>
-            <div class="input-with-action">
-              <input id="adm-pw" name="password" type="password" class="input" autocomplete="current-password" required />
-              <button type="button" id="admin-toggle-pw-btn" class="input-with-action__btn" aria-label="Show password">
-                ${icons.eye(17)}
-              </button>
-            </div>
-          </div>
-
-          <div id="admin-setup-banner" class="alert alert--info" hidden>
-            ${icons.info(17)}
-            <span>First-time setup required: set an administrator password (minimum 8 characters) to initialize this fleet server.</span>
-          </div>
-
-          <div id="admin-login-err" class="alert alert--danger" role="alert" hidden>
-            ${icons.xCircle(17)}
-            <span id="admin-login-err-text"></span>
-          </div>
-
-          <button type="submit" id="admin-signin-btn" class="btn btn--navy btn--lg btn--block">Sign In</button>
-        </form>
-
-        <div class="stack-sm mt-4">
-          <button type="button" id="admin-google-btn" class="btn btn--secondary btn--block">
-            ${icons.shield(16)}
-            <span>Sign in with Google (Firebase)</span>
-          </button>
-        </div>
-
+        <div id="unified-admin-login"></div>
         <hr class="divider" />
         <div class="row-between text-xs text-muted">
           <a href="#/">Back to Passenger Portal</a>
@@ -197,96 +158,11 @@ export function renderAdminLoginPage(root, navigate) {
     </div>
   `;
 
-  const titleEl = root.querySelector('#admin-auth-title');
-  const descEl = root.querySelector('#admin-auth-desc');
-  const pwLabel = root.querySelector('#admin-pw-label');
-  const pwInput = root.querySelector('#adm-pw');
-  const idInput = root.querySelector('#adm-id');
-  const toggleBtn = root.querySelector('#admin-toggle-pw-btn');
-  const setupBanner = root.querySelector('#admin-setup-banner');
-  const form = root.querySelector('#admin-login-form');
-  const errBox = root.querySelector('#admin-login-err');
-  const errText = root.querySelector('#admin-login-err-text');
-  const submitBtn = root.querySelector('#admin-signin-btn');
-  const googleBtn = root.querySelector('#admin-google-btn');
-
-  const applySetupMode = (isSetup) => {
-    setupMode = Boolean(isSetup);
-    setupBanner.hidden = !setupMode;
-    titleEl.textContent = setupMode ? 'Initialize Admin Account' : 'Admin Sign In';
-    descEl.textContent = setupMode
-      ? 'Create the initial fleet administrator password before signing in.'
-      : 'Sign in with your administrator credentials to manage buses, staff, routes, QR codes, and messages.';
-    pwLabel.textContent = setupMode ? 'New Administrator Password (min 8 chars)' : 'Password';
-    pwInput.autocomplete = setupMode ? 'new-password' : 'current-password';
-    submitBtn.textContent = setupMode ? 'Initialize Admin & Sign In' : 'Sign In';
-    if (setupMode && !idInput.value.trim()) {
-      idInput.value = 'ADMIN-01';
-    }
-  };
-
-  getAdminBootstrapStatus()
-    .then((status) => {
-      if (status?.requiresSetup) {
-        applySetupMode(true);
-      }
-    })
-    .catch(() => {});
-
-  toggleBtn.addEventListener('click', () => {
-    const showing = pwInput.type === 'text';
-    pwInput.type = showing ? 'password' : 'text';
-    toggleBtn.innerHTML = showing ? icons.eye(17) : icons.eyeOff(17);
-    toggleBtn.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
-  });
-
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    errBox.hidden = true;
-    const adminId = form.adminId.value.trim();
-    const password = form.password.value;
-    if (!adminId || !password) {
-      errText.textContent = 'Please enter both your Admin ID and password.';
-      errBox.hidden = false;
-      return;
-    }
-    setButtonLoading(submitBtn, true, setupMode ? 'Initializing...' : 'Signing in...');
-    try {
-      const session = setupMode
-        ? await setupAdminPassword(adminId, password)
-        : await loginAdmin(adminId, password);
-      hydratedAdminId = session.adminId;
-      showToast({
-        title: setupMode ? 'Admin initialized' : 'Admin signed in',
-        message: `Signed in as ${session.adminId}.`,
-        type: 'success',
-      });
-      navigate('#/admin');
-    } catch (err) {
-      if (err?.payload?.requiresSetup) {
-        applySetupMode(true);
-      }
-      errText.textContent = err.message || 'Authentication failed. Please try again.';
-      errBox.hidden = false;
-    } finally {
-      setButtonLoading(submitBtn, false);
-    }
-  });
-
-  googleBtn.addEventListener('click', async () => {
-    errBox.hidden = true;
-    setButtonLoading(googleBtn, true, 'Connecting Google...');
-    try {
-      const session = await loginAdminWithFirebase();
-      hydratedAdminId = session.adminId;
-      showToast({ title: 'Admin signed in via Google', message: `Signed in as ${session.adminId}.`, type: 'success' });
-      navigate('#/admin');
-    } catch (err) {
-      errText.textContent = err.message || 'Google authentication failed.';
-      errBox.hidden = false;
-    } finally {
-      setButtonLoading(googleBtn, false);
-    }
+  renderUnifiedLoginCard({
+    container: root.querySelector('#unified-admin-login'),
+    defaultRole: 'admin',
+    navigate,
+    compact: true,
   });
 }
 
@@ -309,6 +185,9 @@ function renderAdminView(root, section, navigate) {
       break;
     case 'assignments':
       renderAssignmentsPage(root, navigate);
+      break;
+    case 'bookings':
+      renderBookingsPage(root, navigate);
       break;
     case 'messages':
       renderContactMessagesPage(root, navigate);
@@ -579,6 +458,8 @@ function renderBusesPage(root, navigate) {
 function openBusFormModal(bus, refreshFn) {
   const s = getState();
   const isEdit = Boolean(bus);
+  const dp = bus?.destinationProgress || {};
+  const isPrivateInit = bus?.type === 'Private';
 
   openModal({
     title: isEdit ? `Edit Bus · ${bus.busNumber}` : 'Add New Bus',
@@ -587,7 +468,7 @@ function openBusFormModal(bus, refreshFn) {
       <form id="bus-modal-form" class="form-grid">
         <div class="form-field">
           <label class="form-label" for="bf-num">Bus Number<span class="form-label__req">*</span></label>
-          <input id="bf-num" name="busNumber" class="input mono" required value="${escapeHtml(bus?.busNumber || '')}" placeholder="e.g. TN09G3310" />
+          <input id="bf-num" name="busNumber" class="input mono" ${isEdit ? 'readonly' : 'required'} value="${escapeHtml(bus?.busNumber || '')}" placeholder="e.g. TN09G3310" />
         </div>
         <div class="form-field">
           <label class="form-label" for="bf-type">Operator Type</label>
@@ -642,9 +523,46 @@ function openBusFormModal(bus, refreshFn) {
             <option value="false" ${bus?.active === false ? 'selected' : ''}>Inactive</option>
           </select>
         </div>
+
+        <div id="bf-private-break-fields" class="form-field form-field--full card card--compact stack-sm" ${isPrivateInit ? '' : 'hidden'}>
+          <div>
+            <strong class="text-sm">Private Bus Break-Time Stop</strong>
+            <p class="text-xs text-muted mt-1">Private buses only display the scheduled Break-Time Stop between origin and destination.</p>
+          </div>
+          <div class="form-grid">
+            <div class="form-field">
+              <label class="form-label" for="bf-break-loc">Break Stop Location</label>
+              <input id="bf-break-loc" name="breakLocation" class="input" value="${escapeHtml(dp.breakLocation || '')}" placeholder="e.g. Vikravandi Highway Plaza" />
+            </div>
+            <div class="form-field">
+              <label class="form-label" for="bf-break-time">Break Time</label>
+              <input id="bf-break-time" name="breakTime" type="time" class="input" value="${escapeHtml(dp.breakTime || '10:30')}" />
+            </div>
+            <div class="form-field">
+              <label class="form-label" for="bf-break-dur">Break Duration (min)</label>
+              <input id="bf-break-dur" name="breakDurationMin" type="number" min="5" max="120" class="input tabular" value="${escapeHtml(dp.breakDurationMin ?? 20)}" />
+            </div>
+            <div class="form-field">
+              <label class="form-label" for="bf-total-dist">Total Distance (km)</label>
+              <input id="bf-total-dist" name="totalDistanceKm" type="number" min="1" class="input tabular" value="${escapeHtml(dp.totalDistanceKm ?? 120)}" />
+            </div>
+            <div class="form-field">
+              <label class="form-label" for="bf-eta">Destination ETA</label>
+              <input id="bf-eta" name="eta" class="input tabular" value="${escapeHtml(dp.eta || '')}" placeholder="e.g. 15:40" />
+            </div>
+          </div>
+        </div>
+
         <p id="bf-err" class="form-error form-field--full" hidden></p>
       </form>
     `,
+    onMount: (backdrop) => {
+      const typeSel = backdrop.querySelector('#bf-type');
+      const breakBox = backdrop.querySelector('#bf-private-break-fields');
+      typeSel?.addEventListener('change', () => {
+        if (breakBox) breakBox.hidden = typeSel.value !== 'Private';
+      });
+    },
     footerButtons: [
       { label: 'Cancel', variant: 'btn--secondary' },
       {
@@ -658,6 +576,7 @@ function openBusFormModal(bus, refreshFn) {
             if (!form.busNumber.value.trim() || !form.origin.value.trim() || !form.destination.value.trim()) {
               throw new Error('Bus number, starting point, and destination are required.');
             }
+            const isPrivate = form.type.value === 'Private';
             await adminSaveBus(
               {
                 busNumber: form.busNumber.value,
@@ -670,6 +589,15 @@ function openBusFormModal(bus, refreshFn) {
                 conductorId: form.conductorId.value,
                 tripStatus: form.tripStatus.value,
                 active: form.active.value === 'true',
+                ...(isPrivate
+                  ? {
+                      breakLocation: form.breakLocation.value,
+                      breakTime: form.breakTime.value,
+                      breakDurationMin: Number(form.breakDurationMin.value) || 20,
+                      totalDistanceKm: Number(form.totalDistanceKm.value) || 120,
+                      eta: form.eta.value,
+                    }
+                  : {}),
               },
               bus?.id || null
             );
@@ -691,6 +619,7 @@ function openBusViewModal(bus) {
   const route = s.routes.find((r) => r.id === bus.routeId);
   const driver = s.drivers.find((d) => d.id === bus.driverId);
   const cond = s.conductors.find((c) => c.id === bus.conductorId);
+  const dp = bus.destinationProgress;
   openModal({
     title: `Bus Details · ${bus.displayCode || bus.busNumber}`,
     bodyHtml: `
@@ -703,6 +632,11 @@ function openBusViewModal(bus) {
         <div><div class="kv-item__label">Departure</div><div class="kv-item__value tabular">${escapeHtml(bus.departureTime)}</div></div>
         <div><div class="kv-item__label">Driver</div><div class="kv-item__value">${escapeHtml(driver ? `${driver.fullName} (${driver.id})` : 'Unassigned')}</div></div>
         <div><div class="kv-item__label">Conductor</div><div class="kv-item__value">${escapeHtml(cond ? `${cond.fullName} (${cond.id})` : 'Unassigned')}</div></div>
+        ${
+          bus.type === 'Private' && dp
+            ? `<div style="grid-column: 1 / -1;"><div class="kv-item__label">Break-Time Stop Only</div><div class="kv-item__value">${escapeHtml(dp.breakLocation || 'Scheduled')} · ${escapeHtml(dp.breakTime || '10:30')} (${escapeHtml(dp.breakDurationMin || 20)} min break)</div></div>`
+            : ''
+        }
       </div>
     `,
     footerButtons: [{ label: 'Close', variant: 'btn--secondary' }],
@@ -759,7 +693,12 @@ function renderDriversPage(root, navigate) {
                         (d) => `
                         <tr>
                           <td class="mono font-semibold">${escapeHtml(d.id)}</td>
-                          <td>${escapeHtml(d.fullName)}</td>
+                          <td>
+                            <div class="staff-row__identity">
+                              ${renderStaffAvatar({ photoUrl: d.photoUrl, fullName: d.fullName, size: 36 })}
+                              <span>${escapeHtml(d.fullName)}</span>
+                            </div>
+                          </td>
                           <td class="tabular">${escapeHtml(d.phone)}</td>
                           <td>${escapeHtml(d.email)}</td>
                           <td><span class="badge ${statusBadgeClass(d.licenceStatus)}">${escapeHtml(d.licenceStatus)}</span></td>
@@ -808,13 +747,20 @@ function renderDriversPage(root, navigate) {
         openModal({
           title: `Driver Profile · ${d.id}`,
           bodyHtml: `
-            <div class="kv-list">
-              <div><div class="kv-item__label">Full Name</div><div class="kv-item__value">${escapeHtml(d.fullName)}</div></div>
-              <div><div class="kv-item__label">Status</div><div class="kv-item__value">${escapeHtml(d.status)}</div></div>
-              <div><div class="kv-item__label">Contact Number</div><div class="kv-item__value tabular">${escapeHtml(d.phone)}</div></div>
-              <div><div class="kv-item__label">Email</div><div class="kv-item__value">${escapeHtml(d.email)}</div></div>
-              <div><div class="kv-item__label">Licence Status</div><div class="kv-item__value">${escapeHtml(d.licenceStatus)}</div></div>
-              <div><div class="kv-item__label">Assigned Bus</div><div class="kv-item__value mono">${escapeHtml(d.assignedBusNumber || 'Unassigned')}</div></div>
+            <div class="stack-md">
+              <div class="staff-row__identity">
+                ${renderStaffAvatar({ photoUrl: d.photoUrl, fullName: d.fullName, size: 64 })}
+                <div>
+                  <strong style="font-size:var(--text-base);">${escapeHtml(d.fullName)}</strong>
+                  <div class="text-xs text-muted mono mt-1">${escapeHtml(d.id)} · ${escapeHtml(d.status)}</div>
+                </div>
+              </div>
+              <div class="kv-list">
+                <div><div class="kv-item__label">Contact Number</div><div class="kv-item__value tabular">${escapeHtml(d.phone)}</div></div>
+                <div><div class="kv-item__label">Email</div><div class="kv-item__value">${escapeHtml(d.email)}</div></div>
+                <div><div class="kv-item__label">Licence Status</div><div class="kv-item__value">${escapeHtml(d.licenceStatus)}</div></div>
+                <div><div class="kv-item__label">Assigned Bus</div><div class="kv-item__value mono">${escapeHtml(d.assignedBusNumber || 'Unassigned')}</div></div>
+              </div>
             </div>`,
           footerButtons: [{ label: 'Close', variant: 'btn--secondary' }],
         });
@@ -864,8 +810,25 @@ function openDriverModal(driver, refreshFn) {
   const isEdit = Boolean(driver);
   openModal({
     title: isEdit ? `Edit Driver · ${driver.id}` : 'Add New Driver',
+    size: 'lg',
     bodyHtml: `
       <form id="drv-form" class="form-grid">
+        <div class="form-field form-field--full">
+          <span class="form-label">Driver Photo</span>
+          <div class="photo-upload-box">
+            <div id="df-photo-preview">
+              ${renderStaffAvatar({ photoUrl: driver?.photoUrl || '', fullName: driver?.fullName || 'Driver', size: 64 })}
+            </div>
+            <div class="photo-upload-actions">
+              <div class="row-wrap">
+                <input type="file" id="df-photo-file" accept="image/*" hidden />
+                <button type="button" id="df-photo-pick-btn" class="btn btn--secondary btn--sm">${icons.camera(14)}<span>Upload Photo</span></button>
+                <button type="button" id="df-photo-clear-btn" class="btn btn--ghost btn--sm">Clear</button>
+              </div>
+              <input id="df-photo-url" name="photoUrl" class="input text-xs" value="${escapeHtml(driver?.photoUrl || '')}" placeholder="Or paste photo URL (https://...)" />
+            </div>
+          </div>
+        </div>
         <div class="form-field">
           <label class="form-label" for="df-id">Driver ID<span class="form-label__req">*</span></label>
           <input id="df-id" name="id" class="input mono" ${isEdit ? 'readonly' : 'required'} value="${escapeHtml(driver?.id || '')}" placeholder="e.g. DRV-105" />
@@ -879,7 +842,7 @@ function openDriverModal(driver, refreshFn) {
           <input id="df-phone" name="phone" class="input" required value="${escapeHtml(driver?.phone || '')}" />
         </div>
         <div class="form-field">
-          <label class="form-label" for="df-email">Email<span class="form-label__req">*</span></label>
+          <label class="form-label" for="df-email">Email ID (Staff Login)<span class="form-label__req">*</span></label>
           <input id="df-email" name="email" type="email" class="input" required value="${escapeHtml(driver?.email || '')}" />
         </div>
         <div class="form-field">
@@ -905,6 +868,43 @@ function openDriverModal(driver, refreshFn) {
         <p id="df-err" class="form-error form-field--full" hidden></p>
       </form>
     `,
+    onMount: (backdrop) => {
+      const preview = backdrop.querySelector('#df-photo-preview');
+      const fileInp = backdrop.querySelector('#df-photo-file');
+      const urlInp = backdrop.querySelector('#df-photo-url');
+      const nameInp = backdrop.querySelector('#df-name');
+      const errEl = backdrop.querySelector('#df-err');
+      const refreshPreview = () => {
+        if (preview) {
+          preview.innerHTML = renderStaffAvatar({
+            photoUrl: urlInp?.value || '',
+            fullName: nameInp?.value || 'Driver',
+            size: 64,
+          });
+        }
+      };
+      backdrop.querySelector('#df-photo-pick-btn')?.addEventListener('click', () => fileInp?.click());
+      backdrop.querySelector('#df-photo-clear-btn')?.addEventListener('click', () => {
+        if (urlInp) urlInp.value = '';
+        if (fileInp) fileInp.value = '';
+        refreshPreview();
+      });
+      urlInp?.addEventListener('input', refreshPreview);
+      nameInp?.addEventListener('input', refreshPreview);
+      fileInp?.addEventListener('change', async () => {
+        const file = fileInp.files?.[0];
+        if (!file) return;
+        errEl.hidden = true;
+        try {
+          const dataUrl = await compressImageFileToDataUrl(file, { maxSize: 200, maxChars: 90000 });
+          if (urlInp) urlInp.value = dataUrl;
+          refreshPreview();
+        } catch (err) {
+          errEl.textContent = err.message;
+          errEl.hidden = false;
+        }
+      });
+    },
     footerButtons: [
       { label: 'Cancel', variant: 'btn--secondary' },
       {
@@ -918,6 +918,10 @@ function openDriverModal(driver, refreshFn) {
             if (!form.id.value.trim() || !form.fullName.value.trim() || !form.phone.value.trim()) {
               throw new Error('Driver ID, full name, and contact number are required.');
             }
+            const photoUrl = String(form.photoUrl.value || '').trim();
+            if (photoUrl.length > 100000) {
+              throw new Error('Staff photo exceeds size limit. Please upload a smaller image or link.');
+            }
             await adminSaveDriver(
               {
                 id: form.id.value,
@@ -926,6 +930,7 @@ function openDriverModal(driver, refreshFn) {
                 email: form.email.value,
                 licenceStatus: form.licenceStatus.value,
                 assignedBusNumber: form.assignedBusNumber.value,
+                photoUrl,
                 status: form.status.value,
               },
               driver?.id || null
@@ -992,7 +997,12 @@ function renderConductorsPage(root, navigate) {
                         (c) => `
                         <tr>
                           <td class="mono font-semibold">${escapeHtml(c.id)}</td>
-                          <td>${escapeHtml(c.fullName)}</td>
+                          <td>
+                            <div class="staff-row__identity">
+                              ${renderStaffAvatar({ photoUrl: c.photoUrl, fullName: c.fullName, size: 36 })}
+                              <span>${escapeHtml(c.fullName)}</span>
+                            </div>
+                          </td>
                           <td class="tabular">${escapeHtml(c.phone)}</td>
                           <td>${escapeHtml(c.email)}</td>
                           <td class="mono">${escapeHtml(c.assignedBusNumber || 'Unassigned')}</td>
@@ -1040,12 +1050,19 @@ function renderConductorsPage(root, navigate) {
         openModal({
           title: `Conductor Profile · ${c.id}`,
           bodyHtml: `
-            <div class="kv-list">
-              <div><div class="kv-item__label">Full Name</div><div class="kv-item__value">${escapeHtml(c.fullName)}</div></div>
-              <div><div class="kv-item__label">Status</div><div class="kv-item__value">${escapeHtml(c.status)}</div></div>
-              <div><div class="kv-item__label">Contact Number</div><div class="kv-item__value tabular">${escapeHtml(c.phone)}</div></div>
-              <div><div class="kv-item__label">Email</div><div class="kv-item__value">${escapeHtml(c.email)}</div></div>
-              <div><div class="kv-item__label">Assigned Bus</div><div class="kv-item__value mono">${escapeHtml(c.assignedBusNumber || 'Unassigned')}</div></div>
+            <div class="stack-md">
+              <div class="staff-row__identity">
+                ${renderStaffAvatar({ photoUrl: c.photoUrl, fullName: c.fullName, size: 64 })}
+                <div>
+                  <strong style="font-size:var(--text-base);">${escapeHtml(c.fullName)}</strong>
+                  <div class="text-xs text-muted mono mt-1">${escapeHtml(c.id)} · ${escapeHtml(c.status)}</div>
+                </div>
+              </div>
+              <div class="kv-list">
+                <div><div class="kv-item__label">Contact Number</div><div class="kv-item__value tabular">${escapeHtml(c.phone)}</div></div>
+                <div><div class="kv-item__label">Email</div><div class="kv-item__value">${escapeHtml(c.email)}</div></div>
+                <div><div class="kv-item__label">Assigned Bus</div><div class="kv-item__value mono">${escapeHtml(c.assignedBusNumber || 'Unassigned')}</div></div>
+              </div>
             </div>`,
           footerButtons: [{ label: 'Close', variant: 'btn--secondary' }],
         });
@@ -1095,8 +1112,25 @@ function openConductorModal(cond, refreshFn) {
   const isEdit = Boolean(cond);
   openModal({
     title: isEdit ? `Edit Conductor · ${cond.id}` : 'Add New Conductor',
+    size: 'lg',
     bodyHtml: `
       <form id="cnd-form" class="form-grid">
+        <div class="form-field form-field--full">
+          <span class="form-label">Conductor Photo</span>
+          <div class="photo-upload-box">
+            <div id="cf-photo-preview">
+              ${renderStaffAvatar({ photoUrl: cond?.photoUrl || '', fullName: cond?.fullName || 'Conductor', size: 64 })}
+            </div>
+            <div class="photo-upload-actions">
+              <div class="row-wrap">
+                <input type="file" id="cf-photo-file" accept="image/*" hidden />
+                <button type="button" id="cf-photo-pick-btn" class="btn btn--secondary btn--sm">${icons.camera(14)}<span>Upload Photo</span></button>
+                <button type="button" id="cf-photo-clear-btn" class="btn btn--ghost btn--sm">Clear</button>
+              </div>
+              <input id="cf-photo-url" name="photoUrl" class="input text-xs" value="${escapeHtml(cond?.photoUrl || '')}" placeholder="Or paste photo URL (https://...)" />
+            </div>
+          </div>
+        </div>
         <div class="form-field">
           <label class="form-label" for="cf-id">Conductor ID<span class="form-label__req">*</span></label>
           <input id="cf-id" name="id" class="input mono" ${isEdit ? 'readonly' : 'required'} value="${escapeHtml(cond?.id || '')}" placeholder="e.g. CND-205" />
@@ -1110,7 +1144,7 @@ function openConductorModal(cond, refreshFn) {
           <input id="cf-phone" name="phone" class="input" required value="${escapeHtml(cond?.phone || '')}" />
         </div>
         <div class="form-field">
-          <label class="form-label" for="cf-email">Email<span class="form-label__req">*</span></label>
+          <label class="form-label" for="cf-email">Email ID (Staff Login)<span class="form-label__req">*</span></label>
           <input id="cf-email" name="email" type="email" class="input" required value="${escapeHtml(cond?.email || '')}" />
         </div>
         <div class="form-field">
@@ -1130,6 +1164,43 @@ function openConductorModal(cond, refreshFn) {
         <p id="cf-err" class="form-error form-field--full" hidden></p>
       </form>
     `,
+    onMount: (backdrop) => {
+      const preview = backdrop.querySelector('#cf-photo-preview');
+      const fileInp = backdrop.querySelector('#cf-photo-file');
+      const urlInp = backdrop.querySelector('#cf-photo-url');
+      const nameInp = backdrop.querySelector('#cf-name');
+      const errEl = backdrop.querySelector('#cf-err');
+      const refreshPreview = () => {
+        if (preview) {
+          preview.innerHTML = renderStaffAvatar({
+            photoUrl: urlInp?.value || '',
+            fullName: nameInp?.value || 'Conductor',
+            size: 64,
+          });
+        }
+      };
+      backdrop.querySelector('#cf-photo-pick-btn')?.addEventListener('click', () => fileInp?.click());
+      backdrop.querySelector('#cf-photo-clear-btn')?.addEventListener('click', () => {
+        if (urlInp) urlInp.value = '';
+        if (fileInp) fileInp.value = '';
+        refreshPreview();
+      });
+      urlInp?.addEventListener('input', refreshPreview);
+      nameInp?.addEventListener('input', refreshPreview);
+      fileInp?.addEventListener('change', async () => {
+        const file = fileInp.files?.[0];
+        if (!file) return;
+        errEl.hidden = true;
+        try {
+          const dataUrl = await compressImageFileToDataUrl(file, { maxSize: 200, maxChars: 90000 });
+          if (urlInp) urlInp.value = dataUrl;
+          refreshPreview();
+        } catch (err) {
+          errEl.textContent = err.message;
+          errEl.hidden = false;
+        }
+      });
+    },
     footerButtons: [
       { label: 'Cancel', variant: 'btn--secondary' },
       {
@@ -1143,6 +1214,10 @@ function openConductorModal(cond, refreshFn) {
             if (!form.id.value.trim() || !form.fullName.value.trim() || !form.phone.value.trim()) {
               throw new Error('Conductor ID, full name, and contact number are required.');
             }
+            const photoUrl = String(form.photoUrl.value || '').trim();
+            if (photoUrl.length > 100000) {
+              throw new Error('Staff photo exceeds size limit. Please upload a smaller image or link.');
+            }
             await adminSaveConductor(
               {
                 id: form.id.value,
@@ -1150,6 +1225,7 @@ function openConductorModal(cond, refreshFn) {
                 phone: form.phone.value,
                 email: form.email.value,
                 assignedBusNumber: form.assignedBusNumber.value,
+                photoUrl,
                 status: form.status.value,
                 verificationStatus: cond?.verificationStatus || 'Verified',
               },
@@ -1417,7 +1493,32 @@ function openStopsModal(route, refreshFn) {
   });
 }
 
-/* ---------- 8.7 QR Code Management ---------- */
+/* ---------- 8.7 QR Code Management (Generated SVG + Custom QR Photos) ---------- */
+function renderQrVisualHtml(bus) {
+  const customUrl = String(bus?.qrPhotoUrl || '').trim();
+  if (customUrl) {
+    return `<img class="qr-photo-img" src="${escapeHtml(customUrl)}" alt="QR Code photo for ${escapeHtml(bus.displayCode || bus.busNumber)}" />`;
+  }
+  return generateBusQrSvg(bus.busNumber, bus.type);
+}
+
+function downloadBusQrAsset(bus) {
+  const customUrl = String(bus?.qrPhotoUrl || '').trim();
+  if (customUrl && customUrl.startsWith('data:')) {
+    const ext = customUrl.includes('image/png') ? 'png' : 'jpg';
+    downloadDataUrlFile(`goroute-qr-${bus.busNumber}.${ext}`, customUrl);
+    showToast({ title: 'QR photo downloaded', message: `goroute-qr-${bus.busNumber}.${ext}`, type: 'success' });
+    return;
+  }
+  if (customUrl) {
+    downloadDataUrlFile(`goroute-qr-${bus.busNumber}`, customUrl);
+    showToast({ title: 'QR photo download started', message: bus.displayCode || bus.busNumber, type: 'success' });
+    return;
+  }
+  downloadTextFile(`goroute-qr-${bus.busNumber}.svg`, generateBusQrSvg(bus.busNumber, bus.type), 'image/svg+xml');
+  showToast({ title: 'QR downloaded', message: `goroute-qr-${bus.busNumber}.svg`, type: 'success' });
+}
+
 function renderQrCodesPage(root, navigate) {
   const draw = () => {
     const buses = getState().buses;
@@ -1425,7 +1526,7 @@ function renderQrCodesPage(root, navigate) {
       'qr-codes',
       `
         <div class="a-toolbar">
-          <p class="text-sm text-muted">Each QR code uniquely identifies its assigned bus for passenger lookup.</p>
+          <p class="text-sm text-muted">Each QR code uniquely identifies its assigned bus for passenger lookup. Upload a custom QR photo or use the auto-generated bus QR.</p>
         </div>
 
         <div class="qr-grid">
@@ -1438,13 +1539,17 @@ function renderQrCodesPage(root, navigate) {
                     <div class="mono font-semibold">${escapeHtml(b.displayCode || b.busNumber)}</div>
                     <div class="text-xs text-muted">${escapeHtml(b.type)} · ${escapeHtml(b.origin)}</div>
                   </div>
-                  <span class="badge ${b.qrActive ? 'badge--success' : 'badge--danger'}">${b.qrActive ? 'Active' : 'Inactive'}</span>
+                  <div class="row-wrap" style="gap:4px;">
+                    ${b.qrPhotoUrl ? `<span class="badge badge--neutral">Custom QR Photo</span>` : ''}
+                    <span class="badge ${b.qrActive ? 'badge--success' : 'badge--danger'}">${b.qrActive ? 'Active' : 'Inactive'}</span>
+                  </div>
                 </div>
                 <div class="qr-preview">
-                  ${generateBusQrSvg(b.busNumber, b.type)}
+                  ${renderQrVisualHtml(b)}
                 </div>
                 <div class="row-wrap">
                   <button type="button" class="btn btn--secondary btn--sm" data-view-qr="${escapeHtml(b.id)}">View</button>
+                  <button type="button" class="btn btn--secondary btn--sm" data-upload-qr="${escapeHtml(b.id)}">${icons.camera(14)}<span>QR Photo</span></button>
                   <button type="button" class="btn btn--primary btn--sm" data-dl-qr="${escapeHtml(b.id)}">${icons.download(14)}<span>Download</span></button>
                   <button type="button" class="btn btn--ghost btn--sm" data-toggle-qr="${escapeHtml(b.id)}">${b.qrActive ? 'Deactivate' : 'Activate'}</button>
                 </div>
@@ -1464,12 +1569,17 @@ function renderQrCodesPage(root, navigate) {
       });
     });
 
+    root.querySelectorAll('[data-upload-qr]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const bus = getState().buses.find((b) => b.id === btn.dataset.uploadQr);
+        if (bus) openQrPreviewModal(bus, draw);
+      });
+    });
+
     root.querySelectorAll('[data-dl-qr]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const bus = getState().buses.find((b) => b.id === btn.dataset.dlQr);
-        if (!bus) return;
-        downloadTextFile(`goroute-qr-${bus.busNumber}.svg`, generateBusQrSvg(bus.busNumber, bus.type), 'image/svg+xml');
-        showToast({ title: 'QR downloaded', message: `goroute-qr-${bus.busNumber}.svg`, type: 'success' });
+        if (bus) downloadBusQrAsset(bus);
       });
     });
 
@@ -1490,16 +1600,68 @@ function renderQrCodesPage(root, navigate) {
 }
 
 function openQrPreviewModal(bus, refreshFn) {
-  const svg = generateBusQrSvg(bus.busNumber, bus.type);
+  let workingPhotoUrl = String(bus.qrPhotoUrl || '').trim();
+
   openModal({
     title: `QR Code · ${bus.displayCode || bus.busNumber}`,
     bodyHtml: `
-      <div class="stack-md" style="align-items:center; text-align:center;">
-        <div class="qr-preview" style="width:240px;">${svg}</div>
-        <p class="text-sm text-muted">Encodes payload <code class="mono">GOROUTE:${escapeHtml(bus.busNumber)}</code></p>
-        <span class="badge ${bus.qrActive ? 'badge--success' : 'badge--danger'}">${bus.qrActive ? 'QR Active' : 'QR Inactive'}</span>
+      <div class="stack-md">
+        <div class="stack-sm" style="align-items:center; text-align:center;">
+          <div id="qr-modal-preview" class="qr-preview" style="width:240px;">${renderQrVisualHtml(bus)}</div>
+          <p class="text-sm text-muted">Encodes payload <code class="mono">GOROUTE:${escapeHtml(bus.busNumber)}</code></p>
+          <span class="badge ${bus.qrActive ? 'badge--success' : 'badge--danger'}">${bus.qrActive ? 'QR Active' : 'QR Inactive'}</span>
+        </div>
+
+        <div class="photo-upload-box">
+          <div class="photo-upload-actions">
+            <span class="form-label text-xs">QR Photo Option</span>
+            <div class="row-wrap">
+              <input type="file" id="qr-photo-file" accept="image/*" hidden />
+              <button type="button" id="qr-photo-pick-btn" class="btn btn--secondary btn--sm">${icons.camera(14)}<span>Upload QR Photo</span></button>
+              <button type="button" id="qr-photo-reset-btn" class="btn btn--ghost btn--sm">Reset to Auto QR</button>
+            </div>
+            <input id="qr-photo-url" class="input text-xs" value="${escapeHtml(workingPhotoUrl)}" placeholder="Or paste QR image URL (https://...)" />
+            <p id="qr-photo-err" class="form-error" hidden></p>
+          </div>
+        </div>
       </div>
     `,
+    onMount: (backdrop) => {
+      const previewBox = backdrop.querySelector('#qr-modal-preview');
+      const fileInp = backdrop.querySelector('#qr-photo-file');
+      const urlInp = backdrop.querySelector('#qr-photo-url');
+      const errEl = backdrop.querySelector('#qr-photo-err');
+
+      const updatePreview = (url) => {
+        workingPhotoUrl = String(url || '').trim();
+        if (previewBox) {
+          previewBox.innerHTML = workingPhotoUrl
+            ? `<img class="qr-photo-img" src="${escapeHtml(workingPhotoUrl)}" alt="QR Code photo for ${escapeHtml(bus.displayCode || bus.busNumber)}" />`
+            : generateBusQrSvg(bus.busNumber, bus.type);
+        }
+      };
+
+      backdrop.querySelector('#qr-photo-pick-btn')?.addEventListener('click', () => fileInp?.click());
+      backdrop.querySelector('#qr-photo-reset-btn')?.addEventListener('click', () => {
+        if (urlInp) urlInp.value = '';
+        if (fileInp) fileInp.value = '';
+        updatePreview('');
+      });
+      urlInp?.addEventListener('input', () => updatePreview(urlInp.value));
+      fileInp?.addEventListener('change', async () => {
+        const file = fileInp.files?.[0];
+        if (!file) return;
+        errEl.hidden = true;
+        try {
+          const dataUrl = await compressImageFileToDataUrl(file, { maxSize: 320, maxChars: 90000 });
+          if (urlInp) urlInp.value = dataUrl;
+          updatePreview(dataUrl);
+        } catch (err) {
+          errEl.textContent = err.message;
+          errEl.hidden = false;
+        }
+      });
+    },
     footerButtons: [
       { label: 'Close', variant: 'btn--secondary' },
       {
@@ -1517,11 +1679,36 @@ function openQrPreviewModal(bus, refreshFn) {
         },
       },
       {
-        label: 'Download SVG',
-        variant: 'btn--primary',
+        label: 'Download',
+        variant: 'btn--secondary',
         onClick: () => {
-          downloadTextFile(`goroute-qr-${bus.busNumber}.svg`, svg, 'image/svg+xml');
-          showToast({ title: 'QR downloaded', message: `goroute-qr-${bus.busNumber}.svg`, type: 'success' });
+          downloadBusQrAsset({ ...bus, qrPhotoUrl: workingPhotoUrl });
+          return false;
+        },
+      },
+      {
+        label: 'Save QR Photo',
+        variant: 'btn--primary',
+        onClick: async (backdrop) => {
+          const errEl = backdrop.querySelector('#qr-photo-err');
+          errEl.hidden = true;
+          try {
+            const val = String(backdrop.querySelector('#qr-photo-url')?.value || '').trim();
+            if (val.length > 100000) {
+              throw new Error('QR photo exceeds size limit. Choose a smaller image.');
+            }
+            await adminSaveBusQrPhoto(bus.id, val);
+            showToast({
+              title: val ? 'QR photo saved' : 'Reset to auto-generated QR',
+              message: bus.displayCode || bus.busNumber,
+              type: 'success',
+            });
+            refreshFn?.();
+          } catch (err) {
+            errEl.textContent = err.message;
+            errEl.hidden = false;
+            return false;
+          }
         },
       },
     ],
@@ -1821,7 +2008,9 @@ function renderContactMessagesPage(root, navigate) {
         if ((msg.status || 'Unread') === 'Unread') {
           try {
             await adminUpdateContactMessageStatus(msg.id, 'Read');
-          } catch {}
+          } catch (err) {
+            console.warn('Could not mark message as read:', err?.message || err);
+          }
         }
         openModal({
           title: `Contact Message · ${msg.id}`,
@@ -1899,6 +2088,259 @@ function renderContactMessagesPage(root, navigate) {
               draw();
             } catch (err) {
               showToast({ title: 'Delete failed', message: err.message, type: 'danger' });
+            }
+          },
+        });
+      });
+    });
+  };
+
+  draw();
+}
+
+/* ---------- 8.10 Online Ticket Bookings & Seat Release ---------- */
+function renderBookingsPage(root, navigate) {
+  let query = '';
+  let statusFilter = 'all';
+
+  const draw = () => {
+    const s = getState();
+    const allBookings = s.ticketBookings || [];
+    const confirmedCount = allBookings.filter((b) => (b.status || 'Confirmed') === 'Confirmed').length;
+    const lockedSeatsCount = allBookings
+      .filter((b) => (b.status || 'Confirmed') === 'Confirmed')
+      .reduce((sum, b) => sum + (Array.isArray(b.seatNumbers) ? b.seatNumbers.length : 0), 0);
+
+    const list = allBookings.filter((b) => {
+      const st = (b.status || 'Confirmed').toLowerCase();
+      const matchStatus = statusFilter === 'all' ? true : st === statusFilter;
+      const q = query.trim().toLowerCase();
+      const matchQ =
+        !q ||
+        (b.bookingId || '').toLowerCase().includes(q) ||
+        (b.busNumber || '').toLowerCase().includes(q) ||
+        (b.passengerName || '').toLowerCase().includes(q) ||
+        (b.passengerPhone || '').toLowerCase().includes(q) ||
+        (b.seatNumbers || []).join(',').toLowerCase().includes(q);
+      return matchStatus && matchQ;
+    });
+
+    root.innerHTML = renderAdminShell(
+      'bookings',
+      `
+        <section class="a-kpi-grid" style="margin-bottom:var(--space-5);" aria-label="Booking metrics">
+          <div class="a-kpi">
+            <div><div class="a-kpi__label">Total Bookings</div><div class="a-kpi__value tabular">${allBookings.length}</div></div>
+            <span class="a-kpi__icon">${icons.ticket(18)}</span>
+          </div>
+          <div class="a-kpi">
+            <div><div class="a-kpi__label">Confirmed</div><div class="a-kpi__value tabular" style="color:var(--color-success);">${confirmedCount}</div></div>
+            <span class="a-kpi__icon">${icons.checkCircle(18)}</span>
+          </div>
+          <div class="a-kpi">
+            <div><div class="a-kpi__label">Locked Seats</div><div class="a-kpi__value tabular" style="color:var(--color-primary);">${lockedSeatsCount}</div></div>
+            <span class="a-kpi__icon">${icons.lock(18)}</span>
+          </div>
+        </section>
+
+        <div class="a-toolbar">
+          <div class="a-toolbar__filters">
+            <div class="search-box">
+              <span class="search-box__icon">${icons.search(15)}</span>
+              <input id="bkg-search" class="input" placeholder="Search ticket ID, bus, passenger, seat..." value="${escapeHtml(query)}" />
+            </div>
+            <div class="segmented" role="tablist" aria-label="Filter bookings">
+              ${['all', 'confirmed', 'cancelled']
+                .map(
+                  (key) =>
+                    `<button type="button" class="segmented__btn ${statusFilter === key ? 'is-active' : ''}" data-bkg-filter="${key}">
+                      ${key[0].toUpperCase() + key.slice(1)}
+                    </button>`
+                )
+                .join('')}
+            </div>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="table">
+            <thead>
+              <tr>
+                <th>Booking ID</th>
+                <th>Passenger</th>
+                <th>Bus &amp; Route</th>
+                <th>Date &amp; Seats</th>
+                <th>Fare</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${
+                list.length
+                  ? list
+                      .map(
+                        (bk) => `
+                        <tr>
+                          <td class="mono font-semibold">${escapeHtml(bk.bookingId)}</td>
+                          <td>
+                            <div class="font-medium">${escapeHtml(bk.passengerName)}</div>
+                            <div class="text-xs text-muted tabular">${escapeHtml(bk.passengerPhone || '')}</div>
+                          </td>
+                          <td>
+                            <div class="mono font-medium">${escapeHtml(bk.busNumber)}</div>
+                            <div class="text-xs text-muted">${escapeHtml(bk.boardingStop)} → ${escapeHtml(bk.dropStop)}</div>
+                          </td>
+                          <td>
+                            <div class="tabular text-xs">${escapeHtml(bk.travelDate)}</div>
+                            <div class="mono font-semibold">${escapeHtml((bk.seatNumbers || []).join(', '))}</div>
+                          </td>
+                          <td class="tabular">
+                            <div class="font-semibold">₹${escapeHtml(bk.totalFare ?? 0)}</div>
+                            ${
+                              bk.paymentProvider
+                                ? `<div class="text-xs text-muted">${escapeHtml(String(bk.paymentProvider).toUpperCase())} · ${escapeHtml(bk.paymentStatus || 'Paid')}</div>`
+                                : ''
+                            }
+                          </td>
+                          <td><span class="badge ${bk.status === 'Cancelled' ? 'badge--danger' : 'badge--success'}">${escapeHtml(bk.status || 'Confirmed')}</span></td>
+                          <td>
+                            <div class="table__actions">
+                              <button type="button" class="btn btn--secondary btn--sm" data-edit-bkg="${escapeHtml(bk.bookingId)}">Edit Ticket</button>
+                              ${
+                                (bk.status || 'Confirmed') !== 'Cancelled'
+                                  ? `<button type="button" class="btn btn--danger-outline btn--sm" data-cancel-bkg="${escapeHtml(bk.bookingId)}">Cancel &amp; Release</button>`
+                                  : '<span class="text-xs text-muted">Released</span>'
+                              }
+                            </div>
+                          </td>
+                        </tr>`
+                      )
+                      .join('')
+                  : `<tr><td colspan="7" style="text-align:center; padding:32px; color:var(--color-text-secondary);">No online ticket bookings recorded yet.</td></tr>`
+              }
+            </tbody>
+          </table>
+        </div>
+      `
+    );
+
+    wireShellControls(root, navigate);
+
+    root.querySelector('#bkg-search')?.addEventListener('input', (e) => {
+      query = e.target.value;
+      draw();
+      const inp = root.querySelector('#bkg-search');
+      if (inp) {
+        inp.focus();
+        inp.setSelectionRange(query.length, query.length);
+      }
+    });
+
+    root.querySelectorAll('[data-bkg-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        statusFilter = btn.dataset.bkgFilter;
+        draw();
+      });
+    });
+
+    root.querySelectorAll('[data-edit-bkg]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const bookingId = btn.dataset.editBkg;
+        const bk = (getState().ticketBookings || []).find((x) => x.bookingId === bookingId);
+        if (!bk) return;
+
+        const isWomanSeat = Boolean(bk.seatAttributes?.isWomanSeat || bk.seatAttributes?.category?.includes('Woman'));
+
+        openModal({
+          title: `Edit Ticket & Seat Details (${bookingId})`,
+          bodyHtml: `
+            <form id="edit-bkg-form" class="stack-md">
+              <div class="form-field">
+                <label class="form-label">Passenger Name</label>
+                <input id="edit-bkg-name" class="input" value="${escapeHtml(bk.passengerName || '')}" required />
+              </div>
+              <div class="form-field">
+                <label class="form-label">Passenger Phone</label>
+                <input id="edit-bkg-phone" class="input" value="${escapeHtml(bk.passengerPhone || '')}" required />
+              </div>
+              <div class="form-field">
+                <label class="form-label">Total Ticket Fare (₹)</label>
+                <input id="edit-bkg-fare" type="number" class="input tabular" value="${escapeHtml(bk.totalFare ?? 0)}" min="0" max="200000" required />
+              </div>
+              <div class="form-field" style="flex-direction:row; align-items:center; gap:8px;">
+                <input id="edit-bkg-woman" type="checkbox" ${isWomanSeat ? 'checked' : ''} style="width:18px; height:18px;" />
+                <label for="edit-bkg-woman" class="form-label" style="margin:0; cursor:pointer;">Mark as Woman Seat / Reserved Seat</label>
+              </div>
+            </form>
+          `,
+          footerButtons: [
+            { label: 'Cancel', variant: 'btn--secondary', onClick: () => {} },
+            {
+              label: 'Save Changes',
+              variant: 'btn--primary',
+              onClick: async (modalEl) => {
+                const nameInput = modalEl.querySelector('#edit-bkg-name');
+                const phoneInput = modalEl.querySelector('#edit-bkg-phone');
+                const fareInput = modalEl.querySelector('#edit-bkg-fare');
+                const womanInput = modalEl.querySelector('#edit-bkg-woman');
+
+                const passengerName = nameInput?.value.trim();
+                const passengerPhone = phoneInput?.value.trim();
+                const totalFare = Number(fareInput?.value);
+                const isWoman = Boolean(womanInput?.checked);
+
+                if (!passengerName || !passengerPhone) {
+                  showToast({ title: 'Validation error', message: 'Passenger name and phone are required.', type: 'warning' });
+                  return false;
+                }
+
+                try {
+                  await adminUpdateTicketBooking(bookingId, {
+                    passengerName,
+                    passengerPhone,
+                    totalFare,
+                    seatAttributes: {
+                      isWomanSeat: isWoman,
+                      category: isWoman ? 'Woman / Reserved Seat' : 'General',
+                      updatedByAdminAt: new Date().toISOString(),
+                    },
+                  });
+                  showToast({ title: 'Ticket updated', message: `Successfully updated booking ${bookingId}.`, type: 'success' });
+                  draw();
+                  return true;
+                } catch (err) {
+                  showToast({ title: 'Update failed', message: err.message, type: 'danger' });
+                  return false;
+                }
+              },
+            },
+          ],
+        });
+      });
+    });
+
+    root.querySelectorAll('[data-cancel-bkg]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const bookingId = btn.dataset.cancelBkg;
+        const bk = (getState().ticketBookings || []).find((x) => x.bookingId === bookingId);
+        if (!bk) return;
+        showConfirmModal({
+          title: 'Cancel Booking & Release Seats',
+          message: `Cancel booking ${bookingId} for ${bk.passengerName} and release seat(s) ${(bk.seatNumbers || []).join(', ')} on ${bk.busNumber}?`,
+          confirmLabel: 'Cancel & Release',
+          variant: 'btn--danger',
+          onConfirm: async () => {
+            try {
+              await adminCancelTicketBooking(bookingId);
+              showToast({
+                title: 'Booking cancelled',
+                message: `Released seat(s) ${(bk.seatNumbers || []).join(', ')} for re-booking.`,
+                type: 'warning',
+              });
+              draw();
+            } catch (err) {
+              showToast({ title: 'Cancel failed', message: err.message, type: 'danger' });
             }
           },
         });

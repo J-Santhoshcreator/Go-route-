@@ -18,7 +18,7 @@ export function showToast({ title, message = '', type = 'info', duration = 4500 
   };
 
   const el = document.createElement('div');
-  el.className = `toast toast--${type}`;
+  el.className = `toast show toast--${type}`;
   el.setAttribute('role', type === 'danger' ? 'alert' : 'status');
   el.innerHTML = `
     <span class="toast__icon">${iconMap[type] || iconMap.info}</span>
@@ -222,7 +222,7 @@ export function renderBrand({ light = false, href = '#/' } = {}) {
           <path d="M16 17v2.5"/>
         </svg>
       </span>
-      <span>GoRoute</span>
+      <span>Go Route</span>
     </a>
   `;
 }
@@ -437,7 +437,11 @@ export function mountRouteMap(container, { bus, route, selectedStopId = null, on
         },
         updateBusLocation(nextLoc, nextBus = bus) {
           if (!nextLoc || typeof nextLoc.lat !== 'number' || typeof nextLoc.lng !== 'number') return;
-          const label = `<strong>${escapeHtml(nextBus?.displayCode || nextBus?.busNumber || bus.busNumber)}</strong><br/>Status: ${escapeHtml(nextLoc.status || 'live')}${nextLoc.currentLabel ? `<br/>${escapeHtml(nextLoc.currentLabel)}` : ''}`;
+          const rawLabel = String(nextLoc.currentLabel || '').trim();
+          const safeLabel = /^Live GPS\s*\(\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*\)$/i.test(rawLabel)
+            ? 'Live GPS signal active'
+            : rawLabel;
+          const label = `<strong>${escapeHtml(nextBus?.displayCode || nextBus?.busNumber || bus.busNumber)}</strong><br/>Status: ${escapeHtml(nextLoc.status || 'live')}${safeLabel ? `<br/>${escapeHtml(safeLabel)}` : ''}`;
           if (busMarker) {
             busMarker.setLatLng([nextLoc.lat, nextLoc.lng]);
             busMarker.setPopupContent(label);

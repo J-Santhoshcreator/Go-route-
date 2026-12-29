@@ -1,13 +1,17 @@
 /**
- * GoRoute Demonstration Dataset
- * Clearly separated from the API integration layer (js/api.js).
- * Used ONLY when APP_CONFIG.MODE === 'demo' or when the Flask backend is unavailable.
+ * GoRoute Initial Seed & Demonstration Dataset
+ * Clearly separated from the Firebase service layer (js/api.js).
+ * Used to seed Cloud Firestore on first Admin login and as offline fallback.
  * NOTE: No real passwords are stored here or in localStorage.
  */
 export function createDemoState() {
   const now = Date.now();
   const minsAgo = (m) => new Date(now - m * 60 * 1000).toISOString();
   const today = new Date().toISOString().slice(0, 10);
+  const avatarSvg = (initials, bg, accent) =>
+    `data:image/svg+xml;utf8,${encodeURIComponent(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96" rx="18" fill="${bg}"/><circle cx="48" cy="36" r="16" fill="${accent}"/><path d="M20 82c3-16 14-24 28-24s25 8 28 24" fill="${accent}"/><text x="80" y="20" text-anchor="end" font-family="Inter,Arial,sans-serif" font-size="11" font-weight="700" fill="#ffffff" opacity="0.85">${initials}</text></svg>`
+    )}`;
 
   return {
     buses: [
@@ -66,6 +70,8 @@ export function createDemoState() {
           remainingDistanceKm: 318,
           eta: '15:40',
           breakLocation: 'Vikravandi Highway Plaza',
+          breakTime: '09:20',
+          breakDurationMin: 25,
           breakDistanceKm: 34,
           breakEtaMin: 42,
         },
@@ -125,6 +131,8 @@ export function createDemoState() {
           remainingDistanceKm: 76,
           eta: '12:15',
           breakLocation: 'Adimali Hill View Stop',
+          breakTime: '11:10',
+          breakDurationMin: 20,
           breakDistanceKm: 22,
           breakEtaMin: 35,
         },
@@ -138,6 +146,7 @@ export function createDemoState() {
         email: 'r.krishnan@goroute-transit.example',
         licenceStatus: 'Verified',
         assignedBusNumber: 'TN01N4021',
+        photoUrl: avatarSvg('RK', '#17365D', '#DCE8F3'),
         status: 'Active',
       },
       {
@@ -147,6 +156,7 @@ export function createDemoState() {
         email: 'p.nair@goroute-transit.example',
         licenceStatus: 'Verified',
         assignedBusNumber: 'TN07P8842',
+        photoUrl: avatarSvg('PN', '#1E4D7B', '#DCE8F3'),
         status: 'Active',
       },
       {
@@ -156,6 +166,7 @@ export function createDemoState() {
         email: 's.gowda@goroute-transit.example',
         licenceStatus: 'Pending',
         assignedBusNumber: 'KA01F5109',
+        photoUrl: avatarSvg('SG', '#245B8F', '#DCE8F3'),
         status: 'Active',
       },
       {
@@ -165,6 +176,7 @@ export function createDemoState() {
         email: 'a.joseph@goroute-transit.example',
         licenceStatus: 'Verified',
         assignedBusNumber: 'KL07C2290',
+        photoUrl: avatarSvg('AJ', '#334E68', '#DCE8F3'),
         status: 'Inactive',
       },
     ],
@@ -175,6 +187,7 @@ export function createDemoState() {
         phone: '+91 98402 22301',
         email: 'k.subramanian@goroute-transit.example',
         assignedBusNumber: 'TN01N4021',
+        photoUrl: avatarSvg('KS', '#1D6D43', '#D9EFE2'),
         status: 'Active',
         verificationStatus: 'Verified',
       },
@@ -184,6 +197,7 @@ export function createDemoState() {
         phone: '+91 98402 22302',
         email: 'v.menon@goroute-transit.example',
         assignedBusNumber: 'TN07P8842',
+        photoUrl: avatarSvg('VM', '#248653', '#D9EFE2'),
         status: 'Active',
         verificationStatus: 'Verified',
       },
@@ -193,6 +207,7 @@ export function createDemoState() {
         phone: '+91 98402 22303',
         email: 'm.rao@goroute-transit.example',
         assignedBusNumber: 'KA01F5109',
+        photoUrl: avatarSvg('MR', '#2C6E49', '#D9EFE2'),
         status: 'Active',
         verificationStatus: 'Verified',
       },
@@ -202,6 +217,7 @@ export function createDemoState() {
         phone: '+91 98402 22304',
         email: 'd.varghese@goroute-transit.example',
         assignedBusNumber: 'KL07C2290',
+        photoUrl: avatarSvg('DV', '#4A5568', '#E2E8F0'),
         status: 'Inactive',
         verificationStatus: 'Pending',
       },

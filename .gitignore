@@ -1,0 +1,61 @@
+# Environment & Secret Files (never commit)
+.env
+.env.*
+.env.local
+.env.*.local
+!.env.example
+
+# Firebase Config, Admin SDK Keys, Emulator & Debug Logs
+firebase-applet-config.json
+!firebase-applet-config.example.json
+*serviceAccount*.json
+service-account*.json
+*firebase-adminsdk*.json
+google-services.json
+GoogleService-Info.plist
+credentials.json
+secrets.json
+.firebase/
+firebase-debug.log
+firebase-debug.*.log
+firestore-debug.log
+ui-debug.log
+
+# Staff / Admin Credentials Docs, API Keys & Certificates
+ACCESS_CREDENTIALS.md
+*.secrets.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.cer
+*.jks
+*.keystore
+
+# AI Studio Internal Artifacts
+.aistudio/
+
+# Runtime Database & Persisted Local State
+.data/
+*.db
+*.sqlite
+*.sqlite3
+
+# Dependencies & Build Outputs
+node_modules/
+dist/
+build/
+
+# Python / Flask artifacts
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+instance/
+
+# Logs & OS Files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db

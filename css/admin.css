@@ -319,9 +319,12 @@
   padding: var(--space-4);
 }
 
-.qr-preview svg {
+.qr-preview svg,
+.qr-preview img.qr-photo-img {
   width: 148px;
   height: 148px;
+  object-fit: contain;
+  border-radius: var(--radius-sm);
 }
 
 /* Responsive Admin Layout */

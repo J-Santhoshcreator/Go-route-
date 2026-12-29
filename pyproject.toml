@@ -1,0 +1,15 @@
+[project]
+name = "goroute"
+version = "1.0.0"
+description = "GoRoute Smart Bus Tracking and Passenger Assistance System"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "flask>=3.0.0",
+  "flask-socketio>=5.3.6",
+  "python-dotenv>=1.0.1",
+  "firebase-admin>=6.5.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
