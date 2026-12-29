@@ -437,21 +437,31 @@ export function mountRouteMap(container, { bus, route, selectedStopId = null, on
         },
         updateBusLocation(nextLoc, nextBus = bus) {
           if (!nextLoc || typeof nextLoc.lat !== 'number' || typeof nextLoc.lng !== 'number') return;
+          const isAi = nextLoc.status === 'ai-estimated' || nextLoc.isAiEstimate === true;
           const rawLabel = String(nextLoc.currentLabel || '').trim();
           const safeLabel = /^Live GPS\s*\(\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*\)$/i.test(rawLabel)
             ? 'Live GPS signal active'
             : rawLabel;
-          const label = `<strong>${escapeHtml(nextBus?.displayCode || nextBus?.busNumber || bus.busNumber)}</strong><br/>Status: ${escapeHtml(nextLoc.status || 'live')}${safeLabel ? `<br/>${escapeHtml(safeLabel)}` : ''}`;
+          const statusTitle = isAi ? 'AI Auto-Estimate (Staff GPS Off)' : String(nextLoc.status || 'live');
+          const markerColor = isAi ? '#4F46E5' : '#17365D';
+          const label = `<strong>${escapeHtml(nextBus?.displayCode || nextBus?.busNumber || bus.busNumber)}</strong><br/>Status: ${escapeHtml(statusTitle)}${safeLabel ? `<br/>${escapeHtml(safeLabel)}` : ''}`;
           if (busMarker) {
             busMarker.setLatLng([nextLoc.lat, nextLoc.lng]);
+            busMarker.setStyle({
+              fillColor: markerColor,
+              color: '#FFFFFF',
+              weight: 3,
+              dashArray: isAi ? '3 3' : null,
+            });
             busMarker.setPopupContent(label);
           } else {
             busMarker = L.circleMarker([nextLoc.lat, nextLoc.lng], {
               radius: 10,
-              fillColor: '#17365D',
+              fillColor: markerColor,
               color: '#FFFFFF',
               weight: 3,
               fillOpacity: 1,
+              dashArray: isAi ? '3 3' : null,
             })
               .addTo(map)
               .bindPopup(label);
@@ -529,7 +539,7 @@ export function mountRouteMap(container, { bus, route, selectedStopId = null, on
         ${
           busPt
             ? `<g transform="translate(${busPt.x - 14}, ${busPt.y - 36})">
-                 <rect width="28" height="20" rx="4" fill="#17365D"/>
+                 <rect width="28" height="20" rx="4" fill="${loc.status === 'ai-estimated' ? '#4F46E5' : '#17365D'}"/>
                  <rect x="4" y="4" width="20" height="7" rx="1" fill="#DCE8F3"/>
                  <circle cx="8" cy="20" r="2.5" fill="#202B36"/>
                  <circle cx="20" cy="20" r="2.5" fill="#202B36"/>

@@ -23,6 +23,10 @@ import {
 } from '../api.js';
 import { icons } from '../icons.js';
 import {
+  requestAiAutoLocation,
+  shouldUseAiAutoLocate,
+} from '../ai-auto-locate.js';
+import {
   sendBookingConfirmationEmail,
   sendContactConfirmationEmail,
   sendEmergencyAlertEmail,
@@ -41,6 +45,7 @@ import {
   addTrackedRequestId,
   getOrCreateDeviceId,
   getPassengerSession,
+  getSavedBookings,
   getState,
   getTrackedRequestIds,
 } from '../store.js';
@@ -72,8 +77,19 @@ import {
 
 let activeMapHandle = null;
 let stopLocationListener = null;
+let aiAutoLocateTimer = null;
+let aiPageToken = 0;
+
+function stopAiAutoLocate() {
+  aiPageToken += 1;
+  if (aiAutoLocateTimer !== null) {
+    clearInterval(aiAutoLocateTimer);
+    aiAutoLocateTimer = null;
+  }
+}
 
 function destroyMap() {
+  stopAiAutoLocate();
   if (typeof stopLocationListener === 'function') {
     stopLocationListener();
     stopLocationListener = null;
@@ -413,6 +429,326 @@ function getCorridorRouteModel(currentBus) {
   return { route, loc, isPrivate, progress, pct, orderedStops, selectedInitial, isBusMoving, busMarkerIdx };
 }
 
+const MY_STOP_STORAGE_KEY = 'goroute_my_stop_v1';
+
+function readPreferredStopMap() {
+  try {
+    const raw = window.localStorage.getItem(MY_STOP_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function savePreferredPassengerStop(busNumber, stopId) {
+  try {
+    const map = readPreferredStopMap();
+    map[normalizeBusNumber(busNumber)] = String(stopId || '');
+    window.localStorage.setItem(MY_STOP_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage issues
+  }
+}
+
+function getDefaultPassengerStopId(busNumber, orderedStops, pSession = null) {
+  if (!Array.isArray(orderedStops) || orderedStops.length === 0) return null;
+  const code = normalizeBusNumber(busNumber);
+
+  // 1. Saved manual stop preference for this bus
+  const prefId = readPreferredStopMap()[code];
+  if (prefId && orderedStops.some((s) => s.id === prefId)) {
+    return prefId;
+  }
+
+  // 2. Booked ticket boarding stop (session or saved bookings)
+  const sessionBoarding =
+    pSession && normalizeBusNumber(pSession.busNumber) === code ? pSession.boardingStop : '';
+  const savedMatch = !sessionBoarding
+    ? getSavedBookings().find((b) => normalizeBusNumber(b.busNumber) === code && b.boardingStop)
+    : null;
+  const targetBoarding = String(sessionBoarding || savedMatch?.boardingStop || '').trim().toLowerCase();
+  if (targetBoarding) {
+    const stopByName = orderedStops.find(
+      (s) => String(s.name || '').trim().toLowerCase() === targetBoarding
+    );
+    if (stopByName) return stopByName.id;
+  }
+
+  // 3. First upcoming stop, else current stop, else first stop
+  const nextUpcoming = orderedStops.find((s) => s.state === 'upcoming');
+  if (nextUpcoming) return nextUpcoming.id;
+  const current = orderedStops.find((s) => s.state === 'current');
+  return current?.id || orderedStops[0].id;
+}
+
+function haversineDistanceKm(lat1, lng1, lat2, lng2) {
+  if (
+    !Number.isFinite(lat1) ||
+    !Number.isFinite(lng1) ||
+    !Number.isFinite(lat2) ||
+    !Number.isFinite(lng2)
+  ) {
+    return null;
+  }
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function formatClock12hFromMinutes(totalMins) {
+  const wrapped = ((Math.round(totalMins) % 1440) + 1440) % 1440;
+  const h24 = Math.floor(wrapped / 60);
+  const mm = String(wrapped % 60).padStart(2, '0');
+  const meridiem = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return `${String(h12).padStart(2, '0')}:${mm} ${meridiem}`;
+}
+
+function formatClock12hFromDate(date) {
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) return '';
+  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function formatCountdownLabel(etaMin) {
+  const m = Math.max(0, Math.round(etaMin));
+  if (m <= 1) return 'Arriving now';
+  if (m < 60) return `In ${m} min`;
+  const h = Math.floor(m / 60);
+  const rem = m % 60;
+  return rem === 0 ? `In ${h}h` : `In ${h}h ${rem}m`;
+}
+
+function computeStopArrivalEstimate(bus, stop, orderedStops, loc = bus?.location || {}) {
+  if (!stop) return null;
+  const stopIdx = orderedStops.findIndex((s) => s.id === stop.id);
+  const currentIdx = orderedStops.findIndex((s) => s.state === 'current');
+  const schedMin = parseTimeToMinutes(stop.eta);
+  const scheduledClock = schedMin !== null ? formatClock12hFromMinutes(schedMin) : stop.eta || 'Scheduled';
+  const isLive = loc?.status === 'live';
+  const isAiEstimated = loc?.status === 'ai-estimated' || loc?.isAiEstimate === true;
+  const isStale = loc?.status === 'stale';
+  const isPrivate = bus?.type === 'Private';
+
+  // Already passed stop
+  if (stop.state === 'completed') {
+    return {
+      stop,
+      mode: 'passed',
+      primaryTime: scheduledClock,
+      countdown: 'Departed',
+      scheduledClock,
+      distanceKm: null,
+      etaMin: null,
+      badgeText: 'Passed',
+      badgeClass: 'badge--neutral',
+      sourceNote: 'The bus has already passed this stop.',
+    };
+  }
+
+  // Live GPS or AI Auto-Estimate ETA computation
+  if (isLive || isAiEstimated) {
+    let distKm = null;
+    let etaMin = null;
+    const isNextStop =
+      stop.state === 'upcoming' &&
+      ((currentIdx !== -1 && stopIdx === currentIdx + 1) || (currentIdx === -1 && stopIdx === 0));
+
+    if (
+      stop.state === 'current' &&
+      typeof loc.lat === 'number' &&
+      typeof loc.lng === 'number' &&
+      typeof stop.lat === 'number' &&
+      typeof stop.lng === 'number'
+    ) {
+      const straight = haversineDistanceKm(loc.lat, loc.lng, stop.lat, stop.lng);
+      if (straight !== null) {
+        distKm = Math.round(straight * 10) / 10;
+        if (straight <= 0.35) {
+          return {
+            stop,
+            mode: 'arrived',
+            primaryTime: 'At stop now',
+            countdown: formatClock12hFromDate(new Date()),
+            scheduledClock,
+            distanceKm: distKm,
+            etaMin: 0,
+            badgeText: isAiEstimated ? 'AI Est. · At Stop' : 'Live · At Stop',
+            badgeClass: isAiEstimated ? 'badge--ai' : 'badge--success',
+            sourceNote: isAiEstimated
+              ? `AI estimated near ${stop.name} (staff GPS is off).`
+              : `Live GPS confirms bus is at ${stop.name}.`,
+          };
+        }
+        const roadKm = straight * 1.25;
+        const speedKmh = isPrivate ? 50 : 28;
+        etaMin = Math.max(1, Math.round((roadKm / speedKmh) * 60));
+      }
+    } else if (isNextStop && loc.nextStopEtaMin != null && Number.isFinite(Number(loc.nextStopEtaMin))) {
+      etaMin = Math.max(1, Math.round(Number(loc.nextStopEtaMin)));
+      if (loc.nextStopDistanceKm != null && Number.isFinite(Number(loc.nextStopDistanceKm))) {
+        distKm = Math.round(Number(loc.nextStopDistanceKm) * 10) / 10;
+      }
+    } else if (
+      typeof loc.lat === 'number' &&
+      typeof loc.lng === 'number' &&
+      typeof stop.lat === 'number' &&
+      typeof stop.lng === 'number'
+    ) {
+      const straight = haversineDistanceKm(loc.lat, loc.lng, stop.lat, stop.lng);
+      if (straight !== null) {
+        const roadKm = straight * 1.25;
+        distKm = Math.round(roadKm * 10) / 10;
+        const speedKmh = isPrivate ? 50 : 28;
+        const stopsBetween =
+          currentIdx !== -1 && stopIdx > currentIdx ? Math.max(0, stopIdx - currentIdx - 1) : 0;
+        const dwellMin = isPrivate ? 0 : stopsBetween * 2;
+        etaMin = Math.max(1, Math.round((roadKm / speedKmh) * 60 + dwellMin));
+      }
+    }
+
+    if (etaMin !== null) {
+      const arrivalDate = new Date(Date.now() + etaMin * 60_000);
+      const arrivalClock = formatClock12hFromDate(arrivalDate);
+      const arrivalMinOfDay = arrivalDate.getHours() * 60 + arrivalDate.getMinutes();
+
+      let badgeText = isAiEstimated ? 'AI Auto-Estimate' : 'Live ETA';
+      let badgeClass = isAiEstimated ? 'badge--ai' : 'badge--success';
+      if (schedMin !== null) {
+        let diff = arrivalMinOfDay - schedMin;
+        if (diff > 720) diff -= 1440;
+        if (diff < -720) diff += 1440;
+        if (Math.abs(diff) <= 3) {
+          badgeText = isAiEstimated ? 'AI Est. · On time' : 'Live · On time';
+          badgeClass = isAiEstimated ? 'badge--ai' : 'badge--success';
+        } else if (diff > 3 && diff <= 180) {
+          badgeText = isAiEstimated ? `AI Est. · ~${diff} min late` : `Live · ~${diff} min late`;
+          badgeClass = isAiEstimated ? 'badge--ai' : 'badge--warning';
+        } else if (diff < -3 && diff >= -180) {
+          badgeText = isAiEstimated ? `AI Est. · ~${Math.abs(diff)} min early` : `Live · ~${Math.abs(diff)} min early`;
+          badgeClass = isAiEstimated ? 'badge--ai' : 'badge--success';
+        }
+      }
+
+      return {
+        stop,
+        mode: isAiEstimated ? 'ai' : 'live',
+        primaryTime: arrivalClock,
+        countdown: formatCountdownLabel(etaMin),
+        scheduledClock,
+        distanceKm: distKm,
+        etaMin,
+        badgeText,
+        badgeClass,
+        sourceNote: isAiEstimated
+          ? `Estimated automatically by AI (staff GPS is off) · Updated ${formatRelativeTime(loc.lastUpdated)}`
+          : `Estimated from live GPS · Updated ${formatRelativeTime(loc.lastUpdated)}`,
+      };
+    }
+
+    if (stop.state === 'current') {
+      return {
+        stop,
+        mode: isAiEstimated ? 'ai' : 'arrived',
+        primaryTime: isAiEstimated ? 'Near stop (AI)' : 'Current stop',
+        countdown: scheduledClock,
+        scheduledClock,
+        distanceKm: null,
+        etaMin: 0,
+        badgeText: isAiEstimated ? 'AI Est. · Current' : 'Live · Current',
+        badgeClass: isAiEstimated ? 'badge--ai' : 'badge--success',
+        sourceNote: isAiEstimated
+          ? `AI estimate (staff GPS is off) · Updated ${formatRelativeTime(loc.lastUpdated)}`
+          : `Updated ${formatRelativeTime(loc.lastUpdated)}`,
+      };
+    }
+  }
+
+  // Fallback to honest scheduled time when GPS is unavailable/stale/disconnected
+  const fallbackNote = isStale
+    ? `Timetable arrival shown — last GPS update was ${formatRelativeTime(loc.lastUpdated)}.`
+    : 'Scheduled timetable arrival — live GPS signal is currently unavailable.';
+  return {
+    stop,
+    mode: 'scheduled',
+    primaryTime: scheduledClock,
+    countdown: stop.state === 'current' ? 'Current stop' : 'Scheduled arrival',
+    scheduledClock,
+    distanceKm: null,
+    etaMin: null,
+    badgeText: isStale ? 'Stale GPS · Schedule' : 'Scheduled Time',
+    badgeClass: isStale ? 'badge--warning' : 'badge--neutral',
+    sourceNote: fallbackNote,
+  };
+}
+
+function renderMyStopArrivalCard({
+  bus,
+  orderedStops,
+  selectedStopId,
+  loc,
+  compact = false,
+  selectId = 'my-stop-select',
+  containerId = 'my-stop-arrival-card',
+}) {
+  if (!orderedStops.length) return '';
+  const selectedStop =
+    orderedStops.find((s) => s.id === selectedStopId) || orderedStops[0];
+  const estimate = computeStopArrivalEstimate(bus, selectedStop, orderedStops, loc);
+  if (!estimate) return '';
+
+  const showScheduledRef =
+    (estimate.mode === 'live' || estimate.mode === 'ai') &&
+    estimate.scheduledClock &&
+    estimate.scheduledClock !== 'Scheduled';
+
+  return `
+    <section
+      id="${escapeHtml(containerId)}"
+      class="my-stop-card ${compact ? 'my-stop-card--compact' : ''} ${estimate.mode === 'live' || estimate.mode === 'arrived' ? 'is-live' : estimate.mode === 'ai' ? 'is-ai' : ''}"
+      aria-label="Bus arrival time at your stop"
+    >
+      <div class="my-stop-card__top">
+        <div class="my-stop-card__label-row">
+          <span class="my-stop-card__eyebrow">
+            ${icons.clock(14)}
+            <span>Arrives at Your Stop</span>
+          </span>
+          <span class="badge ${escapeHtml(estimate.badgeClass)}">${escapeHtml(estimate.badgeText)}</span>
+        </div>
+        <div class="my-stop-card__picker">
+          <label class="sr-only" for="${escapeHtml(selectId)}">Choose your stop</label>
+          <select id="${escapeHtml(selectId)}" class="select my-stop-card__select">
+            ${orderedStops
+              .map(
+                (st) =>
+                  `<option value="${escapeHtml(st.id)}" ${st.id === selectedStop.id ? 'selected' : ''}>${escapeHtml(st.name)}${st.state === 'completed' ? ' (Passed)' : st.state === 'current' ? ' (Current)' : ''}</option>`
+              )
+              .join('')}
+          </select>
+        </div>
+      </div>
+
+      <div class="my-stop-card__body">
+        <div class="my-stop-card__time-block">
+          <div class="my-stop-card__time tabular">${escapeHtml(estimate.primaryTime)}</div>
+          <div class="my-stop-card__countdown">${escapeHtml(estimate.countdown)}${estimate.distanceKm != null ? ` · ~${escapeHtml(estimate.distanceKm)} km away` : ''}</div>
+        </div>
+        <div class="my-stop-card__meta">
+          <div class="my-stop-card__stop-name">${escapeHtml(selectedStop.name)}</div>
+          ${showScheduledRef ? `<div class="text-xs text-muted tabular">Scheduled: ${escapeHtml(estimate.scheduledClock)}</div>` : ''}
+          <div class="text-xs text-muted">${escapeHtml(estimate.sourceNote)}</div>
+        </div>
+      </div>
+    </section>
+  `;
+}
+
 export async function renderBusHomePage(root, busNumber, _navigate) {
   destroyMap();
   let bus = getBusDetailsSync(busNumber);
@@ -449,6 +785,7 @@ export async function renderBusHomePage(root, busNumber, _navigate) {
       pSession && normalizeBusNumber(pSession.busNumber) === normalizeBusNumber(currentBus.busNumber)
         ? pSession.ticketNumber
         : '';
+    let myStopId = getDefaultPassengerStopId(currentBus.busNumber, orderedStops, pSession);
 
     const busMarkerHtml = `
       <div id="timeline-active-bus" class="timeline-bus-marker ${isBusMoving ? 'is-moving' : ''}" role="status">
@@ -507,6 +844,17 @@ export async function renderBusHomePage(root, busNumber, _navigate) {
             </div>
           </div>
         </section>
+
+        <div id="my-stop-arrival-host">
+          ${renderMyStopArrivalCard({
+            bus: currentBus,
+            orderedStops,
+            selectedStopId: myStopId,
+            loc,
+            selectId: 'home-my-stop-select',
+            containerId: 'home-my-stop-card',
+          })}
+        </div>
 
         ${renderBusAnimation(currentBus)}
 
@@ -607,17 +955,29 @@ export async function renderBusHomePage(root, busNumber, _navigate) {
                   orderedStops.length
                     ? orderedStops
                         .map((stop, idx) => {
+                          const stopEst = computeStopArrivalEstimate(currentBus, stop, orderedStops, loc);
+                          const isMyStop = stop.id === myStopId;
+                          const etaLabel = stopEst
+                            ? stopEst.mode === 'live'
+                              ? `${stopEst.primaryTime} · ${stopEst.countdown}`
+                              : stopEst.mode === 'arrived'
+                                ? 'At stop'
+                                : stopEst.scheduledClock
+                            : stop.eta || 'Scheduled';
                           const itemHtml = `
                             <button
                               type="button"
-                              class="timeline-item ${stop.state === 'completed' ? 'is-completed' : ''} ${stop.state === 'current' ? 'is-current' : ''} ${stop.id === selectedInitial ? 'is-selected' : ''}"
+                              class="timeline-item ${stop.state === 'completed' ? 'is-completed' : ''} ${stop.state === 'current' ? 'is-current' : ''} ${stop.id === selectedInitial ? 'is-selected' : ''} ${isMyStop ? 'is-my-stop' : ''}"
                               data-stop-btn="${escapeHtml(stop.id)}"
                             >
                               <span class="timeline-item__rail" aria-hidden="true">
                                 <span class="timeline-item__node"></span>
                               </span>
                               <span>
-                                <span class="timeline-item__name">${escapeHtml(stop.name)}</span>
+                                <span class="timeline-item__name">
+                                  ${escapeHtml(stop.name)}
+                                  ${isMyStop ? '<span class="timeline-my-stop-tag">Your Stop</span>' : ''}
+                                </span>
                                 <span class="timeline-item__sub">
                                   ${escapeHtml(
                                     stop.subLabel ||
@@ -631,7 +991,7 @@ export async function renderBusHomePage(root, busNumber, _navigate) {
                                 </span>
                               </span>
                               <span class="timeline-item__eta tabular">
-                                ${escapeHtml(stop.eta || 'Scheduled')}
+                                ${escapeHtml(etaLabel)}
                               </span>
                             </button>`;
                           return idx === busMarkerIdx ? `${itemHtml}${busMarkerHtml}` : itemHtml;
@@ -703,22 +1063,108 @@ export async function renderBusHomePage(root, busNumber, _navigate) {
       root.querySelector('#timeline-active-bus')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     });
 
+    const syncMyStopUI = (nextStopId, latestLoc = loc) => {
+      myStopId = nextStopId;
+      savePreferredPassengerStop(currentBus.busNumber, myStopId);
+      const host = root.querySelector('#my-stop-arrival-host');
+      if (host) {
+        host.innerHTML = renderMyStopArrivalCard({
+          bus: currentBus,
+          orderedStops,
+          selectedStopId: myStopId,
+          loc: latestLoc,
+          selectId: 'home-my-stop-select',
+          containerId: 'home-my-stop-card',
+        });
+        host.querySelector('#home-my-stop-select')?.addEventListener('change', (ev) => {
+          syncMyStopUI(ev.target.value, getBusDetailsSync(currentBus.busNumber)?.location || latestLoc);
+        });
+      }
+      root.querySelectorAll('[data-stop-btn]').forEach((b) => {
+        const isMine = b.dataset.stopBtn === myStopId;
+        b.classList.toggle('is-my-stop', isMine);
+        const nameEl = b.querySelector('.timeline-item__name');
+        if (nameEl) {
+          const existingTag = nameEl.querySelector('.timeline-my-stop-tag');
+          if (isMine && !existingTag) {
+            const tag = document.createElement('span');
+            tag.className = 'timeline-my-stop-tag';
+            tag.textContent = 'Your Stop';
+            nameEl.appendChild(tag);
+          } else if (!isMine && existingTag) {
+            existingTag.remove();
+          }
+        }
+      });
+    };
+
+    root.querySelector('#home-my-stop-select')?.addEventListener('change', (ev) => {
+      syncMyStopUI(ev.target.value, getBusDetailsSync(currentBus.busNumber)?.location || loc);
+    });
+
     root.querySelectorAll('[data-stop-btn]').forEach((btn) => {
       btn.addEventListener('click', () => {
         setSelectedStopUI(btn.dataset.stopBtn);
+        syncMyStopUI(btn.dataset.stopBtn, getBusDetailsSync(currentBus.busNumber)?.location || loc);
       });
     });
+
+    return { syncMyStopUI };
   };
 
-  drawHome(bus);
+  const homeHandles = drawHome(bus);
+  let activeHomeAiLoc = null;
+  const currentHomeToken = aiPageToken;
+
+  const applyHomeAiEstimate = (aiLoc) => {
+    if (!aiLoc || currentHomeToken !== aiPageToken) return;
+    activeHomeAiLoc = aiLoc;
+    const busMarker = root.querySelector('#timeline-active-bus');
+    if (busMarker) {
+      busMarker.classList.add('is-moving', 'is-ai');
+      const spans = busMarker.querySelectorAll('span > span');
+      if (spans.length >= 2) {
+        spans[0].textContent = `${bus.displayCode || bus.busNumber} · AI Auto-Estimate`;
+        spans[1].textContent = aiLoc.currentLabel || 'Estimated position (staff GPS off)';
+      }
+    }
+    const currentStopSel = root.querySelector('#home-my-stop-select')?.value;
+    if (currentStopSel && homeHandles?.syncMyStopUI) {
+      homeHandles.syncMyStopUI(currentStopSel, aiLoc);
+    }
+  };
+
+  if (shouldUseAiAutoLocate(bus.location) && bus.route?.stops?.length) {
+    requestAiAutoLocation(bus)
+      .then((aiLoc) => {
+        const latest = getBusDetailsSync(bus.busNumber);
+        if (latest && !shouldUseAiAutoLocate(latest.location)) return;
+        applyHomeAiEstimate(aiLoc);
+      })
+      .catch(() => {
+        // Keep honest scheduled timetable when AI agent is unconfigured or offline
+      });
+  }
+
   stopLocationListener = onLocationUpdate((payload) => {
     if (normalizeBusNumber(payload?.busNumber) !== normalizeBusNumber(bus.busNumber)) return;
     const latest = getBusDetailsSync(bus.busNumber);
     if (!latest) return;
+    const realLive = payload.location && !shouldUseAiAutoLocate(payload.location);
     const busMarker = root.querySelector('#timeline-active-bus');
     if (busMarker && payload.location) {
       const moving = Boolean(latest.active && (payload.location.status === 'live' || payload.location.status === 'stale'));
       busMarker.classList.toggle('is-moving', moving);
+      if (realLive) busMarker.classList.remove('is-ai');
+    }
+    if (realLive) {
+      activeHomeAiLoc = null;
+    }
+    if (payload.location && homeHandles?.syncMyStopUI) {
+      const currentStopSel = root.querySelector('#home-my-stop-select')?.value;
+      if (currentStopSel) {
+        homeHandles.syncMyStopUI(currentStopSel, realLive ? payload.location : activeHomeAiLoc || payload.location);
+      }
     }
   });
 }
@@ -798,6 +1244,8 @@ export async function renderRoutePage(root, busNumber) {
   }
 
   const { route, loc, isPrivate, progress, pct, orderedStops, selectedInitial } = getCorridorRouteModel(bus);
+  const pSession = getPassengerSession();
+  let myStopId = getDefaultPassengerStopId(bus.busNumber, orderedStops, pSession);
   const mapRoute = isPrivate
     ? { ...(route || {}), stops: orderedStops }
     : route;
@@ -825,6 +1273,10 @@ export async function renderRoutePage(root, busNumber) {
             ${icons.route(15)}
             <span>Route Overview</span>
           </a>
+          <button type="button" id="route-ai-refresh-btn" class="btn btn--secondary btn--sm" ${shouldUseAiAutoLocate(loc) ? '' : 'hidden'}>
+            ${icons.sparkles(15)}
+            <span>Refresh AI Position</span>
+          </button>
           <button type="button" id="route-refresh-btn" class="btn btn--primary btn--sm">
             ${icons.refresh(15)}
             <span>Refresh Location</span>
@@ -832,20 +1284,27 @@ export async function renderRoutePage(root, busNumber) {
         </div>
       </div>
 
+      <div id="route-ai-status-banner" class="ai-loc-banner mb-4" role="status" aria-live="polite" ${shouldUseAiAutoLocate(loc) ? '' : 'hidden'}>
+        ${icons.sparkles(18)}
+        <div id="route-ai-status-text">
+          <strong>AI Auto-Locate Agent active:</strong> Staff GPS is ${escapeHtml(formatLocationStatus(loc.status).toLowerCase())}. Estimating this bus's live corridor position automatically...
+        </div>
+      </div>
+
       ${
         loc.status === 'unavailable' || loc.status === 'disconnected'
-          ? `<div class="alert alert--warning mb-4">
+          ? `<div id="route-staff-alert" class="alert alert--warning mb-4">
               ${icons.alert(18)}
               <div>
-                <strong>Location ${escapeHtml(formatLocationStatus(loc.status))}:</strong>
-                ${escapeHtml(loc.currentLabel || 'No live GPS signal is currently connected. Showing scheduled route information only.')}
+                <strong>Staff GPS ${escapeHtml(formatLocationStatus(loc.status))}:</strong>
+                ${escapeHtml(loc.currentLabel || 'No onboard GPS signal is currently connected. Showing AI auto-estimate when available.')}
               </div>
             </div>`
           : loc.status === 'stale'
-            ? `<div class="alert alert--info mb-4">
+            ? `<div id="route-staff-alert" class="alert alert--info mb-4">
                 ${icons.info(18)}
                 <div>
-                  <strong>Location Stale:</strong> Last position update received ${escapeHtml(formatRelativeTime(loc.lastUpdated))}. Do not rely on stale data as live position.
+                  <strong>Staff GPS Stale:</strong> Last hardware update received ${escapeHtml(formatRelativeTime(loc.lastUpdated))}. AI Auto-Locate is refining the current position.
                 </div>
               </div>`
             : ''
@@ -871,6 +1330,18 @@ export async function renderRoutePage(root, busNumber) {
               <div class="kv-item__label">Trip Status</div>
               <div class="kv-item__value">${escapeHtml(bus.tripStatus)} · Dep ${escapeHtml(bus.departureTime)}</div>
             </div>
+          </div>
+
+          <div id="route-my-stop-host">
+            ${renderMyStopArrivalCard({
+              bus,
+              orderedStops,
+              selectedStopId: myStopId,
+              loc,
+              compact: true,
+              selectId: 'route-my-stop-select',
+              containerId: 'route-my-stop-card',
+            })}
           </div>
 
           ${
@@ -965,41 +1436,184 @@ export async function renderRoutePage(root, busNumber) {
     });
   };
 
+  const syncRouteMyStop = (nextStopId, latestLoc = loc) => {
+    myStopId = nextStopId;
+    savePreferredPassengerStop(bus.busNumber, myStopId);
+    const host = root.querySelector('#route-my-stop-host');
+    if (host) {
+      host.innerHTML = renderMyStopArrivalCard({
+        bus,
+        orderedStops,
+        selectedStopId: myStopId,
+        loc: latestLoc,
+        compact: true,
+        selectId: 'route-my-stop-select',
+        containerId: 'route-my-stop-card',
+      });
+      host.querySelector('#route-my-stop-select')?.addEventListener('change', (ev) => {
+        const picked = ev.target.value;
+        setSelectedStopUI(picked);
+        if (activeMapHandle) activeMapHandle.highlightStop(picked);
+        syncRouteMyStop(picked, getBusDetailsSync(bus.busNumber)?.location || latestLoc);
+      });
+    }
+  };
+
+  root.querySelector('#route-my-stop-select')?.addEventListener('change', (ev) => {
+    const picked = ev.target.value;
+    setSelectedStopUI(picked);
+    if (activeMapHandle) activeMapHandle.highlightStop(picked);
+    syncRouteMyStop(picked, getBusDetailsSync(bus.busNumber)?.location || loc);
+  });
+
   activeMapHandle = mountRouteMap(canvas, {
     bus,
     route: mapRoute,
-    selectedStopId: selectedInitial,
-    onSelectStop: (id) => setSelectedStopUI(id),
+    selectedStopId: myStopId || selectedInitial,
+    onSelectStop: (id) => {
+      setSelectedStopUI(id);
+      syncRouteMyStop(id, getBusDetailsSync(bus.busNumber)?.location || loc);
+    },
   });
+
+  let activeRouteAiLoc = null;
+  const currentRouteToken = aiPageToken;
+
+  const getEffectiveRouteLoc = () => {
+    const realLoc = getBusDetailsSync(bus.busNumber)?.location || loc;
+    if (!shouldUseAiAutoLocate(realLoc)) return realLoc;
+    return activeRouteAiLoc || realLoc;
+  };
+
+  const applyRouteAiEstimate = (aiLoc) => {
+    if (!aiLoc || currentRouteToken !== aiPageToken) return;
+    activeRouteAiLoc = aiLoc;
+
+    if (activeMapHandle && typeof activeMapHandle.updateBusLocation === 'function') {
+      activeMapHandle.updateBusLocation(aiLoc, bus);
+    }
+
+    const overlay = root.querySelector('#map-status-overlay');
+    const badgeEl = root.querySelector('#loc-page-badge');
+    const feedEl = root.querySelector('#loc-page-feed');
+    const updatedEl = root.querySelector('#loc-page-updated');
+    const aiBanner = root.querySelector('#route-ai-status-banner');
+    const aiBannerText = root.querySelector('#route-ai-status-text');
+    const aiRefreshBtn = root.querySelector('#route-ai-refresh-btn');
+
+    if (overlay) {
+      overlay.innerHTML = `<strong>AI Auto-Estimate</strong><span aria-hidden="true"> · </span><span>Updated ${escapeHtml(formatRelativeTime(aiLoc.lastUpdated))}</span>`;
+    }
+    if (badgeEl) {
+      badgeEl.textContent = 'AI Auto-Estimate';
+      badgeEl.className = 'badge badge--ai';
+    }
+    if (feedEl) {
+      feedEl.textContent = aiLoc.currentLabel || 'AI estimated route position';
+    }
+    if (updatedEl) {
+      updatedEl.textContent = formatRelativeTime(aiLoc.lastUpdated);
+    }
+    if (aiBanner) {
+      aiBanner.className = 'ai-loc-banner is-active mb-4';
+      aiBanner.hidden = false;
+    }
+    if (aiBannerText) {
+      const nextPart = aiLoc.nextStopName
+        ? ` Next stop: <strong>${escapeHtml(aiLoc.nextStopName)}</strong>${aiLoc.nextStopDistanceKm != null ? ` (~${escapeHtml(aiLoc.nextStopDistanceKm)} km` : ''}${aiLoc.nextStopEtaMin != null ? `${aiLoc.nextStopDistanceKm != null ? ', ' : ' ('}${escapeHtml(aiLoc.nextStopEtaMin)} min)` : aiLoc.nextStopDistanceKm != null ? ')' : ''}.`
+        : '';
+      aiBannerText.innerHTML = `<div><strong>AI Auto-Estimate (${escapeHtml(aiLoc.confidence)} confidence):</strong> ${escapeHtml(aiLoc.currentLabel)}.${nextPart}</div>${aiLoc.reasoning ? `<div class="text-xs mt-1">${escapeHtml(aiLoc.reasoning)}</div>` : ''}`;
+    }
+    if (aiRefreshBtn) aiRefreshBtn.hidden = false;
+    if (myStopId) syncRouteMyStop(myStopId, aiLoc);
+  };
+
+  const runRouteAiAutoLocate = async ({ forceRefresh = false } = {}) => {
+    const latestBus = getBusDetailsSync(bus.busNumber) || bus;
+    if (!shouldUseAiAutoLocate(latestBus.location) || !latestBus.route?.stops?.length) return;
+    if (currentRouteToken !== aiPageToken) return;
+    const aiBtn = root.querySelector('#route-ai-refresh-btn');
+    if (forceRefresh && aiBtn) setButtonLoading(aiBtn, true, 'Estimating...');
+    try {
+      const aiLoc = await requestAiAutoLocation(latestBus, { forceRefresh });
+      const stillNeedsAi = shouldUseAiAutoLocate((getBusDetailsSync(bus.busNumber) || latestBus).location);
+      if (stillNeedsAi && currentRouteToken === aiPageToken) {
+        applyRouteAiEstimate(aiLoc);
+      }
+    } catch (err) {
+      if (currentRouteToken !== aiPageToken) return;
+      const aiBanner = root.querySelector('#route-ai-status-banner');
+      const aiBannerText = root.querySelector('#route-ai-status-text');
+      if (aiBanner && aiBannerText) {
+        aiBanner.className = 'ai-loc-banner is-error mb-4';
+        aiBanner.hidden = false;
+        aiBannerText.innerHTML = `<strong>AI Auto-Locate unavailable:</strong> ${escapeHtml(err?.message || 'Showing scheduled route timing.')}`;
+      }
+    } finally {
+      if (forceRefresh && aiBtn) setButtonLoading(aiBtn, false);
+    }
+  };
+
+  root.querySelector('#route-ai-refresh-btn')?.addEventListener('click', () => {
+    runRouteAiAutoLocate({ forceRefresh: true });
+  });
+
+  if (shouldUseAiAutoLocate(loc) && orderedStops.length) {
+    runRouteAiAutoLocate({ forceRefresh: false });
+    aiAutoLocateTimer = setInterval(() => {
+      const latestBus = getBusDetailsSync(bus.busNumber) || bus;
+      if (shouldUseAiAutoLocate(latestBus.location)) {
+        runRouteAiAutoLocate({ forceRefresh: false });
+      } else {
+        stopAiAutoLocate();
+      }
+    }, 60_000);
+  }
 
   stopLocationListener = onLocationUpdate((payload) => {
     if (normalizeBusNumber(payload?.busNumber) !== normalizeBusNumber(bus.busNumber)) return;
+    const nextLoc = payload.location;
+    if (!nextLoc) return;
+
+    const realLive = !shouldUseAiAutoLocate(nextLoc);
+    if (realLive) {
+      // Real staff GPS came online — yield cleanly to hardware GPS
+      activeRouteAiLoc = null;
+      stopAiAutoLocate();
+      const aiBanner = root.querySelector('#route-ai-status-banner');
+      const aiRefreshBtn = root.querySelector('#route-ai-refresh-btn');
+      const staffAlert = root.querySelector('#route-staff-alert');
+      if (aiBanner) aiBanner.hidden = true;
+      if (aiRefreshBtn) aiRefreshBtn.hidden = true;
+      if (staffAlert) staffAlert.hidden = true;
+    }
+
+    const displayLoc = realLive ? nextLoc : activeRouteAiLoc || nextLoc;
     if (activeMapHandle && typeof activeMapHandle.updateBusLocation === 'function') {
-      activeMapHandle.updateBusLocation(payload.location, bus);
+      activeMapHandle.updateBusLocation(displayLoc, bus);
     }
     const overlay = root.querySelector('#map-status-overlay');
     const badgeEl = root.querySelector('#loc-page-badge');
     const feedEl = root.querySelector('#loc-page-feed');
     const updatedEl = root.querySelector('#loc-page-updated');
-    const nextLoc = payload.location;
-    if (nextLoc) {
-      const stText = formatLocationStatus(nextLoc.status);
-      if (overlay) {
-        overlay.innerHTML = `<strong>${escapeHtml(stText)}</strong><span aria-hidden="true"> · </span><span>Updated ${escapeHtml(formatRelativeTime(nextLoc.lastUpdated))}</span>`;
-      }
-      if (badgeEl) {
-        badgeEl.textContent = stText;
-        badgeEl.className = `badge ${statusBadgeClass(nextLoc.status)}`;
-      }
-      if (feedEl) feedEl.textContent = formatFeedLabel(nextLoc.currentLabel || 'Location feed active');
-      if (updatedEl) updatedEl.textContent = formatRelativeTime(nextLoc.lastUpdated);
+    const stText = displayLoc.status === 'ai-estimated' ? 'AI Auto-Estimate' : formatLocationStatus(displayLoc.status);
+    if (overlay) {
+      overlay.innerHTML = `<strong>${escapeHtml(stText)}</strong><span aria-hidden="true"> · </span><span>Updated ${escapeHtml(formatRelativeTime(displayLoc.lastUpdated))}</span>`;
     }
+    if (badgeEl) {
+      badgeEl.textContent = stText;
+      badgeEl.className = displayLoc.status === 'ai-estimated' ? 'badge badge--ai' : `badge ${statusBadgeClass(displayLoc.status)}`;
+    }
+    if (feedEl) feedEl.textContent = formatFeedLabel(displayLoc.currentLabel || 'Location feed active');
+    if (updatedEl) updatedEl.textContent = formatRelativeTime(displayLoc.lastUpdated);
+    if (myStopId) syncRouteMyStop(myStopId, getEffectiveRouteLoc());
   });
 
   root.querySelectorAll('[data-stop-btn]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const id = btn.dataset.stopBtn;
       setSelectedStopUI(id);
+      syncRouteMyStop(id, getBusDetailsSync(bus.busNumber)?.location || loc);
       if (activeMapHandle) activeMapHandle.highlightStop(id);
     });
   });
@@ -1856,7 +2470,6 @@ function renderBusNotFound(root, busNumber) {
 }
 
 /* ---------- 7. Concurrency-Safe Online Ticket Booking & Seat Selection ---------- */
-const COACH_ROWS = [1, 2, 3, 4, 5, 6, 7, 8];
 const COACH_COLS_LEFT = ['A', 'B'];
 const COACH_COLS_RIGHT = ['C', 'D'];
 const TOTAL_COACH_SEATS = 32;
@@ -2013,7 +2626,18 @@ export async function renderBookTicketPage(root, initialBusNumber = '', _navigat
   let travelDate = todayISO();
   let typeFilter = 'all';
   let sortBy = 'departure';
+  let searchFrom = '';
+  let searchTo = '';
+  let searchApplied = false;
   let bookedCountByBus = new Map();
+
+  const getBerthDisplayLabel = (seatCode) => {
+    const code = String(seatCode || '').toUpperCase();
+    const match = code.match(/^([1-8])([A-D])$/);
+    if (!match) return code;
+    const rowNum = Number(match[1]);
+    return rowNum <= 4 ? `L${rowNum}${match[2]}` : `U${rowNum - 4}${match[2]}`;
+  };
   let dateLocksLoading = true;
   let selectedSeats = [];
   let conflictSeats = [];
@@ -2023,13 +2647,88 @@ export async function renderBookTicketPage(root, initialBusNumber = '', _navigat
   let isSubmitting = false;
   let confirmedBooking = null;
 
+  const getBusStopNames = (bus) => {
+    const stops = Array.isArray(bus?.route?.stops) ? bus.route.stops : [];
+    if (stops.length >= 2) {
+      return stops.map((s) => String(s?.name || '').trim()).filter(Boolean);
+    }
+    return [String(bus?.origin || '').trim(), String(bus?.destination || '').trim()].filter(Boolean);
+  };
+
+  // Deduplicated directory of stops across all active buses for redBus autocomplete
+  const stopDirectory = (() => {
+    const counts = new Map();
+    activeBuses.forEach((b) => {
+      const seenInBus = new Set();
+      getBusStopNames(b).forEach((name) => {
+        const key = name.toLowerCase();
+        if (seenInBus.has(key)) return;
+        seenInBus.add(key);
+        const cur = counts.get(key) || { name, busCount: 0 };
+        cur.busCount += 1;
+        counts.set(key, cur);
+      });
+    });
+    return Array.from(counts.values()).sort((a, b) =>
+      b.busCount !== a.busCount ? b.busCount - a.busCount : a.name.localeCompare(b.name)
+    );
+  })();
+
+  const popularCorridors = (() => {
+    const seen = new Set();
+    const list = [];
+    activeBuses.forEach((b) => {
+      const from = String(b.origin || '').trim();
+      const to = String(b.destination || '').trim();
+      if (!from || !to) return;
+      const key = `${from.toLowerCase()}__${to.toLowerCase()}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      list.push({ from, to });
+    });
+    return list.slice(0, 4);
+  })();
+
+  const matchBusStopsForSearch = (bus, fromQ, toQ) => {
+    const fromNorm = String(fromQ || '').trim().toLowerCase();
+    const toNorm = String(toQ || '').trim().toLowerCase();
+    if (!fromNorm && !toNorm) return { matched: true, boarding: null, drop: null };
+
+    const names = getBusStopNames(bus);
+    const findIdx = (query, startIdx = 0) => {
+      for (let i = startIdx; i < names.length; i += 1) {
+        if (names[i].toLowerCase().includes(query)) return i;
+      }
+      return -1;
+    };
+
+    if (fromNorm && toNorm) {
+      const fromIdx = findIdx(fromNorm, 0);
+      if (fromIdx === -1) return { matched: false, boarding: null, drop: null };
+      const toIdx = findIdx(toNorm, fromIdx + 1);
+      if (toIdx === -1) return { matched: false, boarding: null, drop: null };
+      return { matched: true, boarding: names[fromIdx], drop: names[toIdx] };
+    }
+    if (fromNorm) {
+      const fromIdx = findIdx(fromNorm, 0);
+      if (fromIdx === -1 || fromIdx >= names.length - 1) return { matched: false, boarding: null, drop: null };
+      return { matched: true, boarding: names[fromIdx], drop: null };
+    }
+    const toIdx = findIdx(toNorm, 1);
+    if (toIdx === -1) return { matched: false, boarding: null, drop: null };
+    return { matched: true, boarding: null, drop: names[toIdx] };
+  };
+
   const getActiveBus = () =>
     activeBuses.find((b) => normalizeBusNumber(b.busNumber) === selectedBusNumber) || activeBuses[0];
 
   const getFilteredSortedBuses = () => {
     const filtered = activeBuses.filter((b) => {
-      if (typeFilter === 'all') return true;
-      return String(b.type || '') === typeFilter;
+      if (typeFilter !== 'all' && String(b.type || '') !== typeFilter) return false;
+      if (searchApplied && (searchFrom.trim() || searchTo.trim())) {
+        return matchBusStopsForSearch(b, searchFrom, searchTo).matched;
+      }
+      return true;
     });
     return filtered.slice().sort((a, b) => {
       const ta = getBusTimingInfo(a);
@@ -2124,10 +2823,19 @@ export async function renderBookTicketPage(root, initialBusNumber = '', _navigat
   const buildBusCardsGridHtml = () => {
     const list = getFilteredSortedBuses();
     if (!list.length) {
+      const hasRouteSearch = searchApplied && (searchFrom.trim() || searchTo.trim());
       return `
         <div class="card empty-state" style="grid-column: 1 / -1; padding: var(--space-6);">
-          <p class="empty-state__title">No ${escapeHtml(typeFilter)} buses active</p>
-          <p class="empty-state__desc">Switch filter to All to view available buses and departure timings.</p>
+          <p class="empty-state__title">${
+            hasRouteSearch
+              ? `No buses found for ${escapeHtml(searchFrom || 'Any stop')} → ${escapeHtml(searchTo || 'Any stop')}`
+              : `No ${escapeHtml(typeFilter)} buses active`
+          }</p>
+          <p class="empty-state__desc">${
+            hasRouteSearch
+              ? 'Try clearing the stop filter or picking one of the popular corridors above.'
+              : 'Switch filter to All to view available buses and departure timings.'
+          }</p>
         </div>
       `;
     }
@@ -2219,8 +2927,11 @@ export async function renderBookTicketPage(root, initialBusNumber = '', _navigat
       const isManBooked = isBooked && !isWomanBooked;
       const isSelected = !isBooked && selectedSeats.includes(seatCode);
       const isConflict = conflictSeats.includes(seatCode);
+      const berthLabel = getBerthDisplayLabel(seatCode);
+      const deckName = parseInt(seatCode, 10) <= 4 ? 'Lower Deck' : 'Upper Deck';
       const classes = [
         'seat-btn',
+        'seat-btn--berth',
         isWomanBooked ? 'is-booked-woman' : '',
         isManBooked ? 'is-booked-man' : isBooked ? 'is-booked' : '',
         isSelected ? 'is-selected' : '',
@@ -2236,41 +2947,94 @@ export async function renderBookTicketPage(root, initialBusNumber = '', _navigat
           data-seat-code="${seatCode}"
           ${isBooked ? 'disabled aria-disabled="true"' : ''}
           aria-pressed="${isSelected ? 'true' : 'false'}"
-          aria-label="Seat ${seatCode}, ${stateText}"
-          title="Seat ${seatCode} — ${stateText}"
+          aria-label="${deckName} Berth ${berthLabel} (${seatCode}), ${stateText}"
+          title="${deckName} · ${berthLabel} (${seatCode}) — ${stateText}"
         >
-          <span>${seatCode}</span>
-          ${isBooked ? icons.lock(11) : isSelected ? icons.check(12) : ''}
+          <span>${berthLabel}</span>
+          <small class="seat-btn__sub">${seatCode}</small>
+          ${isBooked ? icons.lock(10) : isSelected ? icons.check(11) : ''}
         </button>
       `;
     };
 
-    const gridRows = COACH_ROWS.map((rowNum) => {
-      const left = COACH_COLS_LEFT.map((col) => renderSeatBtn(`${rowNum}${col}`)).join('');
-      const aisle = `<div class="seat-aisle" aria-hidden="true">${rowNum}</div>`;
-      const right = COACH_COLS_RIGHT.map((col) => renderSeatBtn(`${rowNum}${col}`)).join('');
-      return `${left}${aisle}${right}`;
-    }).join('');
+    const renderDeckBlock = (title, rowNums, note) => {
+      const rows = rowNums
+        .map((rowNum) => {
+          const left = COACH_COLS_LEFT.map((col) => renderSeatBtn(`${rowNum}${col}`)).join('');
+          const aisleNum = rowNum <= 4 ? rowNum : rowNum - 4;
+          const aisle = `<div class="seat-aisle" aria-hidden="true">${aisleNum}</div>`;
+          const right = COACH_COLS_RIGHT.map((col) => renderSeatBtn(`${rowNum}${col}`)).join('');
+          return `${left}${aisle}${right}`;
+        })
+        .join('');
+      return `
+        <div class="bk-deck-block">
+          <div class="bk-deck-header">
+            <span>${title}</span>
+            <span class="text-xs text-muted">${note}</span>
+          </div>
+          <div class="seat-grid" role="group" aria-label="${title} sleeper berths">${rows}</div>
+        </div>
+      `;
+    };
+
+    const gridHtml = `
+      <div class="bk-decks-grid">
+        ${renderDeckBlock('Lower Deck', [1, 2, 3, 4], '16 berths · 1A–4D')}
+        ${renderDeckBlock('Upper Deck', [5, 6, 7, 8], '16 berths · 5A–8D')}
+      </div>
+    `;
 
     return {
       bookedCount,
       openCount,
-      gridHtml: gridRows,
+      gridHtml,
     };
+  };
+
+  const toggleSeatSelection = (rawCode) => {
+    const code = String(rawCode || '').toUpperCase();
+    if (!code) return;
+    const bookedMap = getBookedSeatsMap();
+    if (bookedMap.has(code)) return;
+
+    conflictAlert = '';
+    conflictSeats = [];
+    if (selectedSeats.includes(code)) {
+      selectedSeats = selectedSeats.filter((s) => s !== code);
+    } else {
+      if (selectedSeats.length >= 4) {
+        showToast({
+          title: 'Seat limit reached',
+          message: 'You can lock up to 4 sleeper berths per booking transaction.',
+          type: 'warning',
+        });
+        return;
+      }
+      selectedSeats = [...selectedSeats, code].sort((a, b) => {
+        const rA = parseInt(a, 10);
+        const rB = parseInt(b, 10);
+        return rA !== rB ? rA - rB : a.localeCompare(b);
+      });
+    }
+    syncSeatDomOnly();
   };
 
   const buildFareSummaryHtml = () => {
     const bus = getActiveBus();
     const farePerSeat = computeSeatFare(bus, boardingStop, dropStop);
     const totalFare = farePerSeat * selectedSeats.length;
+    const selectedDisplay = selectedSeats.length
+      ? selectedSeats.map((s) => `${getBerthDisplayLabel(s)} (${s})`).join(', ')
+      : 'None selected';
     return `
       <div class="booking-summary-row">
-        <span class="text-muted">Fare per seat</span>
+        <span class="text-muted">Fare per berth</span>
         <span class="font-semibold tabular">₹${farePerSeat}</span>
       </div>
       <div class="booking-summary-row">
-        <span class="text-muted">Selected seats (${selectedSeats.length}/4 max)</span>
-        <span class="mono font-semibold">${selectedSeats.length ? escapeHtml(selectedSeats.join(', ')) : 'None selected'}</span>
+        <span class="text-muted">Selected berths (${selectedSeats.length}/4 max)</span>
+        <span class="mono font-semibold">${escapeHtml(selectedDisplay)}</span>
       </div>
       <div class="booking-summary-row booking-summary-row--total">
         <span>Total Payable</span>
@@ -2283,27 +3047,7 @@ export async function renderBookTicketPage(root, initialBusNumber = '', _navigat
     root.querySelectorAll('[data-seat-code]').forEach((btn) => {
       btn.addEventListener('click', () => {
         if (btn.disabled) return;
-        const code = btn.dataset.seatCode;
-        conflictAlert = '';
-        conflictSeats = [];
-        if (selectedSeats.includes(code)) {
-          selectedSeats = selectedSeats.filter((s) => s !== code);
-        } else {
-          if (selectedSeats.length >= 4) {
-            showToast({
-              title: 'Seat limit reached',
-              message: 'You can lock up to 4 seats per booking transaction.',
-              type: 'warning',
-            });
-            return;
-          }
-          selectedSeats = [...selectedSeats, code].sort((a, b) => {
-            const rA = parseInt(a, 10);
-            const rB = parseInt(b, 10);
-            return rA !== rB ? rA - rB : a.localeCompare(b);
-          });
-        }
-        syncSeatDomOnly();
+        toggleSeatSelection(btn.dataset.seatCode);
       });
     });
   };
@@ -2325,7 +3069,7 @@ export async function renderBookTicketPage(root, initialBusNumber = '', _navigat
       summaryHost.innerHTML = buildFareSummaryHtml();
     }
     if (availBadge) {
-      availBadge.textContent = locksLoading ? 'Checking live seats...' : `${openCount} / 32 open`;
+      availBadge.textContent = locksLoading ? 'Checking live berths...' : `${openCount} / 32 open`;
     }
     if (conflictBox && conflictText) {
       conflictText.textContent = conflictAlert || '';
@@ -2339,8 +3083,8 @@ export async function renderBookTicketPage(root, initialBusNumber = '', _navigat
       if (labelSpan) {
         labelSpan.textContent =
           selectedSeats.length > 0
-            ? `Pay ₹${totalFare} & Lock Seat(s)`
-            : 'Pay & Lock Seat(s)';
+            ? `Pay ₹${totalFare} & Lock Berth(s)`
+            : 'Pay & Lock Berth(s)';
       }
     }
   };
@@ -2399,6 +3143,7 @@ export async function renderBookTicketPage(root, initialBusNumber = '', _navigat
     const bus = getActiveBus();
     const { stops } = getStopPair(bus);
     const { openCount, gridHtml } = buildSeatGridMarkup();
+    const hasActiveRouteSearch = searchApplied && (searchFrom.trim() || searchTo.trim());
 
     root.innerHTML = renderPassengerLayout({
       activeTab: 'book',
@@ -2409,7 +3154,7 @@ export async function renderBookTicketPage(root, initialBusNumber = '', _navigat
             <div>
               <h1 style="font-size:var(--text-2xl); color:var(--color-navy);">Book Bus Ticket</h1>
               <p class="text-sm text-muted mt-1">
-                Live atomic seat locking ensures no two passengers can reserve the same seat for the same bus and date.
+                Search by boarding and drop stops, then pick your Lower or Upper Deck sleeper berth.
               </p>
             </div>
             <a href="#/bus/${encodeURIComponent(bus.busNumber)}" class="btn btn--secondary btn--sm">
@@ -2468,7 +3213,97 @@ export async function renderBookTicketPage(root, initialBusNumber = '', _navigat
                     <button type="button" id="book-another-btn" class="btn btn--secondary">Book Another Ticket</button>
                   </div>
                 </article>`
-              : `<section class="bk-results-section" aria-label="Available buses and timings">
+              : `<form id="rb-ticket-search-form" class="rb-search-card" autocomplete="off" aria-label="Search buses between stops">
+                  <div class="rb-search-grid">
+                    <div class="rb-autocomplete">
+                      <label for="rb-from-input" class="form-label">From Stop</label>
+                      <div class="rb-input-icon-wrap">
+                        <span class="rb-input-icon" aria-hidden="true">${icons.mapPin(16)}</span>
+                        <input
+                          id="rb-from-input"
+                          type="text"
+                          class="input"
+                          placeholder="Enter boarding city or stop"
+                          value="${escapeHtml(searchFrom)}"
+                          aria-autocomplete="list"
+                          aria-controls="rb-from-suggest"
+                        />
+                      </div>
+                      <div id="rb-from-suggest" class="rb-suggest-list" role="listbox" hidden></div>
+                    </div>
+
+                    <div class="rb-swap-wrap">
+                      <button type="button" id="rb-swap-btn" class="rb-swap-btn" title="Swap From and To stops" aria-label="Swap From and To stops">
+                        ${icons.swap(17)}
+                      </button>
+                    </div>
+
+                    <div class="rb-autocomplete">
+                      <label for="rb-to-input" class="form-label">To Stop</label>
+                      <div class="rb-input-icon-wrap">
+                        <span class="rb-input-icon" aria-hidden="true">${icons.route(16)}</span>
+                        <input
+                          id="rb-to-input"
+                          type="text"
+                          class="input"
+                          placeholder="Enter destination city or stop"
+                          value="${escapeHtml(searchTo)}"
+                          aria-autocomplete="list"
+                          aria-controls="rb-to-suggest"
+                        />
+                      </div>
+                      <div id="rb-to-suggest" class="rb-suggest-list" role="listbox" hidden></div>
+                    </div>
+
+                    <div>
+                      <label for="rb-date-input" class="form-label">Travel Date</label>
+                      <input
+                        id="rb-date-input"
+                        type="date"
+                        class="input tabular"
+                        min="${escapeHtml(todayISO())}"
+                        value="${escapeHtml(travelDate)}"
+                      />
+                    </div>
+
+                    <div style="display:flex; gap:6px;">
+                      <button type="submit" class="btn btn--primary" style="min-height:44px; white-space:nowrap;">
+                        ${icons.search(16)}
+                        <span>Search Buses</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="rb-popular-routes">
+                    <span class="text-xs text-muted" style="font-weight:600;">Popular Routes:</span>
+                    ${popularCorridors
+                      .map(
+                        (c) => `
+                          <button
+                            type="button"
+                            class="rb-route-chip"
+                            data-rb-corridor-from="${escapeHtml(c.from)}"
+                            data-rb-corridor-to="${escapeHtml(c.to)}"
+                          >
+                            <span>${escapeHtml(c.from)}</span>
+                            ${icons.arrowRight(13)}
+                            <span>${escapeHtml(c.to)}</span>
+                          </button>
+                        `
+                      )
+                      .join('')}
+                    ${
+                      hasActiveRouteSearch
+                        ? `<button type="button" id="rb-clear-search-btn" class="btn btn--ghost btn--sm" style="margin-left:auto;">
+                            ${icons.x(14)}
+                            <span>Clear Filter</span>
+                          </button>`
+                        : ''
+                    }
+                  </div>
+                </form>
+
+                <section class="bk-results-section" aria-label="Available buses and timings">
                   <div class="bk-results-toolbar">
                     <div class="bk-filter-bar" role="group" aria-label="Filter buses by type">
                       ${['all', 'Government', 'Private']
@@ -2490,15 +3325,6 @@ export async function renderBookTicketPage(root, initialBusNumber = '', _navigat
                       </span>
                     </div>
                     <div class="bk-toolbar-right">
-                      <label for="bk-travel-date" class="sr-only">Travel Date</label>
-                      <input
-                        id="bk-travel-date"
-                        type="date"
-                        class="input tabular"
-                        min="${escapeHtml(todayISO())}"
-                        value="${escapeHtml(travelDate)}"
-                        aria-label="Travel Date"
-                      />
                       <label for="bk-sort-select" class="sr-only">Sort buses</label>
                       <select id="bk-sort-select" class="select" aria-label="Sort buses">
                         <option value="departure" ${sortBy === 'departure' ? 'selected' : ''}>Sort: Departure</option>
@@ -2608,12 +3434,12 @@ export async function renderBookTicketPage(root, initialBusNumber = '', _navigat
                       </span>
                     </div>
 
-                    <div class="seat-coach">
+                    <div class="seat-coach" id="seat-2d-wrap">
                       <div class="seat-coach__front">
                         <span>Entry / Door</span>
                         <span>Driver Cabin</span>
                       </div>
-                      <div id="seat-grid-host" class="seat-grid" role="group" aria-label="32-seat bus layout">
+                      <div id="seat-grid-host" role="group" aria-label="32-berth double deck sleeper layout">
                         ${gridHtml}
                       </div>
                     </div>
@@ -2711,9 +3537,15 @@ export async function renderBookTicketPage(root, initialBusNumber = '', _navigat
           selectedSeats = [];
           conflictSeats = [];
           conflictAlert = '';
-          const nextStops = getStopPair(getActiveBus());
-          boardingStop = nextStops.defaultBoarding;
-          dropStop = nextStops.defaultDrop;
+          const activeNextBus = getActiveBus();
+          const nextStops = getStopPair(activeNextBus);
+          const matched = searchApplied ? matchBusStopsForSearch(activeNextBus, searchFrom, searchTo) : { boarding: null, drop: null };
+          boardingStop = matched.boarding || nextStops.defaultBoarding;
+          dropStop = matched.drop || nextStops.defaultDrop;
+          if (boardingStop === dropStop) {
+            boardingStop = nextStops.defaultBoarding;
+            dropStop = nextStops.defaultDrop;
+          }
           drawPage();
           syncLocksForCurrentSelection();
           if (window.innerWidth < 860) {
@@ -2738,6 +3570,123 @@ export async function renderBookTicketPage(root, initialBusNumber = '', _navigat
 
     wireBusCardButtons();
 
+    // RedBus-style Stop Autocomplete & Search Form Wiring
+    const fromInput = root.querySelector('#rb-from-input');
+    const toInput = root.querySelector('#rb-to-input');
+    const fromSuggest = root.querySelector('#rb-from-suggest');
+    const toSuggest = root.querySelector('#rb-to-suggest');
+
+    const closeSuggest = (el) => {
+      if (el) el.hidden = true;
+    };
+
+    const renderStopSuggest = (inputEl, listEl, isFrom) => {
+      if (!inputEl || !listEl) return;
+      const q = inputEl.value.trim().toLowerCase();
+      const matches = stopDirectory
+        .filter((s) => (!q ? true : s.name.toLowerCase().includes(q)))
+        .slice(0, 8);
+      if (!matches.length) {
+        listEl.innerHTML = `<div class="text-xs text-muted" style="padding:10px 12px;">No matching stop found</div>`;
+        listEl.hidden = false;
+        return;
+      }
+      listEl.innerHTML = matches
+        .map(
+          (item) => `
+            <button type="button" class="rb-suggest-item" role="option" data-pick-stop="${escapeHtml(item.name)}">
+              <span>${escapeHtml(item.name)}</span>
+              <span class="rb-suggest-item__sub">${item.busCount} ${item.busCount === 1 ? 'bus' : 'buses'}</span>
+            </button>
+          `
+        )
+        .join('');
+      listEl.hidden = false;
+      listEl.querySelectorAll('[data-pick-stop]').forEach((optBtn) => {
+        optBtn.addEventListener('mousedown', (ev) => {
+          ev.preventDefault();
+          const picked = optBtn.getAttribute('data-pick-stop') || '';
+          inputEl.value = picked;
+          if (isFrom) searchFrom = picked;
+          else searchTo = picked;
+          closeSuggest(listEl);
+        });
+      });
+    };
+
+    fromInput?.addEventListener('focus', () => renderStopSuggest(fromInput, fromSuggest, true));
+    fromInput?.addEventListener('input', () => {
+      searchFrom = fromInput.value;
+      renderStopSuggest(fromInput, fromSuggest, true);
+    });
+    fromInput?.addEventListener('blur', () => setTimeout(() => closeSuggest(fromSuggest), 120));
+
+    toInput?.addEventListener('focus', () => renderStopSuggest(toInput, toSuggest, false));
+    toInput?.addEventListener('input', () => {
+      searchTo = toInput.value;
+      renderStopSuggest(toInput, toSuggest, false);
+    });
+    toInput?.addEventListener('blur', () => setTimeout(() => closeSuggest(toSuggest), 120));
+
+    const applySearchAndSelectMatch = () => {
+      searchFrom = fromInput ? fromInput.value.trim() : searchFrom.trim();
+      searchTo = toInput ? toInput.value.trim() : searchTo.trim();
+      searchApplied = Boolean(searchFrom || searchTo);
+      closeSuggest(fromSuggest);
+      closeSuggest(toSuggest);
+
+      const matches = getFilteredSortedBuses();
+      if (matches.length > 0) {
+        const currentStillMatches = matches.some(
+          (b) => normalizeBusNumber(b.busNumber) === selectedBusNumber
+        );
+        const targetBus = currentStillMatches ? getActiveBus() : matches[0];
+        selectedBusNumber = normalizeBusNumber(targetBus.busNumber);
+        const stopHit = matchBusStopsForSearch(targetBus, searchFrom, searchTo);
+        const stopPair = getStopPair(targetBus);
+        boardingStop = stopHit.boarding || stopPair.defaultBoarding;
+        dropStop = stopHit.drop || stopPair.defaultDrop;
+        if (!currentStillMatches) {
+          selectedSeats = [];
+          conflictSeats = [];
+          conflictAlert = '';
+        }
+      }
+      drawPage();
+      syncLocksForCurrentSelection();
+    };
+
+    root.querySelector('#rb-swap-btn')?.addEventListener('click', () => {
+      const tmp = fromInput ? fromInput.value : searchFrom;
+      searchFrom = toInput ? toInput.value : searchTo;
+      searchTo = tmp;
+      if (fromInput) fromInput.value = searchFrom;
+      if (toInput) toInput.value = searchTo;
+    });
+
+    root.querySelector('#rb-ticket-search-form')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      applySearchAndSelectMatch();
+    });
+
+    root.querySelectorAll('[data-rb-corridor-from]').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        searchFrom = chip.getAttribute('data-rb-corridor-from') || '';
+        searchTo = chip.getAttribute('data-rb-corridor-to') || '';
+        if (fromInput) fromInput.value = searchFrom;
+        if (toInput) toInput.value = searchTo;
+        applySearchAndSelectMatch();
+      });
+    });
+
+    root.querySelector('#rb-clear-search-btn')?.addEventListener('click', () => {
+      searchFrom = '';
+      searchTo = '';
+      searchApplied = false;
+      drawPage();
+      syncLocksForCurrentSelection();
+    });
+
     root.querySelectorAll('[data-bk-type-filter]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const nextFilter = btn.dataset.bkTypeFilter || 'all';
@@ -2757,7 +3706,7 @@ export async function renderBookTicketPage(root, initialBusNumber = '', _navigat
       refreshBusCardsGrid();
     });
 
-    root.querySelector('#bk-travel-date')?.addEventListener('change', (e) => {
+    root.querySelector('#rb-date-input')?.addEventListener('change', (e) => {
       travelDate = e.target.value || todayISO();
       selectedSeats = [];
       conflictSeats = [];
@@ -2957,4 +3906,3 @@ export async function renderBookTicketPage(root, initialBusNumber = '', _navigat
   syncLocksForCurrentSelection();
   loadDateSeatCounts();
 }
-

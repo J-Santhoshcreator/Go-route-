@@ -649,7 +649,10 @@ export async function resolveAdminFromCurrentUser(user = auth.currentUser) {
           uid: user.uid,
           email,
           displayName: user.displayName || 'Fleet Administrator',
+          phone: phone || '',
+          adminFunction: 'Fleet Management, Staff & Ticket Administration',
           createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
         });
       }
     } catch (error) {
@@ -1359,6 +1362,7 @@ export async function hydrateAdminState() {
 
   try {
     const [
+      adminsSnap,
       busesSnap,
       driversSnap,
       conductorsSnap,
@@ -1372,6 +1376,7 @@ export async function hydrateAdminState() {
       locRecsSnap,
       tbSnap,
     ] = await Promise.all([
+      getDocs(collection(db, 'admins')),
       getDocs(collection(db, 'buses')),
       getDocs(collection(db, 'drivers')),
       getDocs(collection(db, 'conductors')),
@@ -1395,6 +1400,7 @@ export async function hydrateAdminState() {
     );
 
     setState((draft) => {
+      draft.admins = adminsSnap.docs.map(snapToObj);
       draft.buses = buses;
       draft.drivers = driversSnap.docs.map(snapToObj);
       draft.conductors = conductorsSnap.docs.map(snapToObj);
@@ -2895,6 +2901,55 @@ export async function adminSaveBusQrPhoto(busId, qrPhotoUrl) {
     return { ...bus, qrPhotoUrl: cleanUrl };
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `buses/${busNum}`);
+  }
+}
+
+export async function adminSaveAdminProfile(adminUid, updates = {}) {
+  if (!getAdminSession()) throw new Error('Administrator authentication required.');
+  const uid = String(adminUid || '').trim();
+  if (!uid || !/^[a-zA-Z0-9_-]{1,128}$/.test(uid)) {
+    throw new Error('Invalid administrator ID.');
+  }
+  const s = getState();
+  const existing = (s.admins || []).find((a) => a.uid === uid);
+  if (!existing) throw new Error('Administrator record not found.');
+
+  const displayName = String(updates.displayName ?? existing.displayName ?? 'Fleet Administrator').trim().slice(0, 120);
+  const email = normalizeEmail(updates.email ?? existing.email ?? '');
+  const phone = String(updates.phone ?? existing.phone ?? '').trim().slice(0, 40);
+  const adminFunction = String(updates.adminFunction ?? existing.adminFunction ?? '').trim().slice(0, 240);
+
+  if (!displayName) throw new Error('Administrator name is required.');
+  if (!email || email.length < 3 || email.length > 200 || !email.includes('@')) {
+    throw new Error('A valid administrator email ID is required.');
+  }
+
+  const payload = {
+    displayName,
+    email,
+    phone,
+    adminFunction,
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await updateDoc(doc(db, 'admins', uid), payload);
+    const updatedLocal = {
+      ...existing,
+      displayName,
+      email,
+      phone,
+      adminFunction,
+      updatedAt: new Date().toISOString(),
+    };
+    setState((draft) => {
+      draft.admins = (draft.admins || []).map((a) => (a.uid === uid ? updatedLocal : a));
+      return draft;
+    });
+    await logActivityToFirestore(`Updated admin profile for ${email}`);
+    return updatedLocal;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `admins/${uid}`);
   }
 }
 

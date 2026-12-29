@@ -45,6 +45,7 @@ function sanitizeStateForLocalStorage(fullState) {
     ticketBookings: [],
     activities: [],
     staffRoster: [],
+    admins: [],
     drivers: [],
     conductors: [],
     emergencyReports: [],

@@ -107,11 +107,14 @@ service cloud.firestore {
 
     function isValidAdminMember(data) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt'])
-        && data.keys().hasOnly(['uid', 'email', 'displayName', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'phone', 'adminFunction', 'createdAt', 'updatedAt'])
         && isValidId(data.uid)
         && isShortStr(data.email, 3, 200)
         && isShortStr(data.displayName, 1, 120)
-        && data.createdAt is timestamp;
+        && isOptStr(data, 'phone', 40)
+        && isOptStr(data, 'adminFunction', 240)
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
 
     function isValidStaffRoster(data) {
@@ -493,8 +496,15 @@ service cloud.firestore {
         && isAdmin()
         && isValidAdminMember(incoming())
         && incoming().uid == userId
-        && incoming().createdAt == request.time;
-      allow update: if false;
+        && incoming().createdAt == request.time
+        && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
+      allow update: if isValidId(userId)
+        && isAdmin()
+        && isValidAdminMember(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'phone', 'adminFunction', 'updatedAt']);
       allow delete: if isValidId(userId) && isAdmin();
     }
 

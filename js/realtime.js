@@ -300,6 +300,7 @@ export function joinStaffRoom() {
     )
   );
 
+  let isInitialStaffTbSnapshot = true;
   const tbStaffQuery = query(
     collection(db, 'ticketBookings'),
     orderBy('bookedAt', 'desc'),
@@ -314,6 +315,13 @@ export function joinStaffRoom() {
           draft.ticketBookings = items;
           return draft;
         });
+        if (isInitialStaffTbSnapshot) {
+          isInitialStaffTbSnapshot = false;
+          return;
+        }
+        requestListeners.forEach((fn) =>
+          fn({ type: 'db:sync', collection: 'ticketBookings' })
+        );
       },
       (error) => {
         if (!auth.currentUser?.uid) {
@@ -323,6 +331,57 @@ export function joinStaffRoom() {
         handleFirestoreError(error, OperationType.LIST, 'ticketBookings');
       }
     )
+  );
+}
+
+function mergeBusesPreservingRuntime(buses, locations, routes) {
+  const locMap = new Map(
+    (locations || []).map((l) => [normalizeBusNumber(l.busNumber), l])
+  );
+  const routeMap = new Map((routes || []).map((r) => [r.id, r]));
+
+  return (buses || []).map((bus) => {
+    const code = normalizeBusNumber(bus.busNumber);
+    const loc =
+      locMap.get(code) ||
+      bus.location || {
+        busNumber: code,
+        status: 'unavailable',
+        currentLabel: 'No live GPS source connected',
+        lastUpdated: null,
+      };
+    const route = bus.routeId ? routeMap.get(bus.routeId) || null : null;
+    const driver = bus.driverSummary
+      ? {
+          id: bus.driverSummary.id,
+          fullName: bus.driverSummary.fullName,
+          phone: bus.driverSummary.maskedPhone,
+          licenceStatus: bus.driverSummary.licenceStatus,
+          photoUrl: bus.driverSummary.photoUrl || '',
+        }
+      : bus.driver || null;
+    const conductor = bus.conductorSummary
+      ? {
+          id: bus.conductorSummary.id,
+          fullName: bus.conductorSummary.fullName,
+          phone: bus.conductorSummary.maskedPhone,
+          verificationStatus: bus.conductorSummary.verificationStatus,
+          photoUrl: bus.conductorSummary.photoUrl || '',
+        }
+      : bus.conductor || null;
+    return {
+      ...bus,
+      location: loc,
+      route,
+      driver,
+      conductor,
+    };
+  });
+}
+
+function emitDbSync(collectionName) {
+  requestListeners.forEach((fn) =>
+    fn({ type: 'db:sync', collection: collectionName })
   );
 }
 
@@ -355,6 +414,7 @@ export function joinAdminRoom() {
             requestListeners.forEach((fn) => fn({ type: 'contact', entry }));
           }
         });
+        emitDbSync('contactMessages');
       },
       (error) => {
         if (!auth.currentUser?.uid) {
@@ -366,6 +426,7 @@ export function joinAdminRoom() {
     )
   );
 
+  let isInitialActSnapshot = true;
   const actQuery = query(
     collection(db, 'activities'),
     orderBy('time', 'desc'),
@@ -380,6 +441,11 @@ export function joinAdminRoom() {
           draft.activities = items;
           return draft;
         });
+        if (isInitialActSnapshot) {
+          isInitialActSnapshot = false;
+          return;
+        }
+        emitDbSync('activities');
       },
       (error) => {
         if (!auth.currentUser?.uid) {
@@ -391,6 +457,7 @@ export function joinAdminRoom() {
     )
   );
 
+  let isInitialTbSnapshot = true;
   const tbAdminQuery = query(
     collection(db, 'ticketBookings'),
     orderBy('bookedAt', 'desc'),
@@ -405,6 +472,11 @@ export function joinAdminRoom() {
           draft.ticketBookings = items;
           return draft;
         });
+        if (isInitialTbSnapshot) {
+          isInitialTbSnapshot = false;
+          return;
+        }
+        emitDbSync('ticketBookings');
       },
       (error) => {
         if (!auth.currentUser?.uid) {
@@ -412,6 +484,170 @@ export function joinAdminRoom() {
           return;
         }
         handleFirestoreError(error, OperationType.LIST, 'ticketBookings');
+      }
+    )
+  );
+
+  let isInitialAdminsSnapshot = true;
+  adminUnsubs.push(
+    onSnapshot(
+      query(collection(db, 'admins'), limit(100)),
+      (snap) => {
+        const items = snap.docs.map(cleanDoc);
+        setState((draft) => {
+          draft.admins = items;
+          return draft;
+        });
+        if (isInitialAdminsSnapshot) {
+          isInitialAdminsSnapshot = false;
+          return;
+        }
+        emitDbSync('admins');
+      },
+      (error) => {
+        if (!auth.currentUser?.uid) {
+          leaveProtectedRooms();
+          return;
+        }
+        handleFirestoreError(error, OperationType.LIST, 'admins');
+      }
+    )
+  );
+
+  let isInitialDriversSnapshot = true;
+  adminUnsubs.push(
+    onSnapshot(
+      query(collection(db, 'drivers'), limit(100)),
+      (snap) => {
+        const items = snap.docs.map(cleanDoc);
+        setState((draft) => {
+          draft.drivers = items;
+          return draft;
+        });
+        if (isInitialDriversSnapshot) {
+          isInitialDriversSnapshot = false;
+          return;
+        }
+        emitDbSync('drivers');
+      },
+      (error) => {
+        if (!auth.currentUser?.uid) {
+          leaveProtectedRooms();
+          return;
+        }
+        handleFirestoreError(error, OperationType.LIST, 'drivers');
+      }
+    )
+  );
+
+  let isInitialConductorsSnapshot = true;
+  adminUnsubs.push(
+    onSnapshot(
+      query(collection(db, 'conductors'), limit(100)),
+      (snap) => {
+        const items = snap.docs.map(cleanDoc);
+        setState((draft) => {
+          draft.conductors = items;
+          return draft;
+        });
+        if (isInitialConductorsSnapshot) {
+          isInitialConductorsSnapshot = false;
+          return;
+        }
+        emitDbSync('conductors');
+      },
+      (error) => {
+        if (!auth.currentUser?.uid) {
+          leaveProtectedRooms();
+          return;
+        }
+        handleFirestoreError(error, OperationType.LIST, 'conductors');
+      }
+    )
+  );
+
+  let latestLocations = [];
+  let isInitialBusesSnapshot = true;
+  adminUnsubs.push(
+    onSnapshot(
+      query(collection(db, 'buses'), limit(100)),
+      (snap) => {
+        const rawBuses = snap.docs.map(cleanDoc);
+        setState((draft) => {
+          const prevLocs = latestLocations.length
+            ? latestLocations
+            : (draft.buses || []).map((b) => b.location).filter(Boolean);
+          draft.buses = mergeBusesPreservingRuntime(rawBuses, prevLocs, draft.routes || []);
+          return draft;
+        });
+        if (isInitialBusesSnapshot) {
+          isInitialBusesSnapshot = false;
+          return;
+        }
+        emitDbSync('buses');
+      },
+      (error) => {
+        if (!auth.currentUser?.uid) {
+          leaveProtectedRooms();
+          return;
+        }
+        handleFirestoreError(error, OperationType.LIST, 'buses');
+      }
+    )
+  );
+
+  let isInitialRoutesSnapshot = true;
+  adminUnsubs.push(
+    onSnapshot(
+      query(collection(db, 'routes'), limit(100)),
+      (snap) => {
+        const routes = snap.docs.map(cleanDoc);
+        setState((draft) => {
+          draft.routes = routes;
+          const prevLocs = latestLocations.length
+            ? latestLocations
+            : (draft.buses || []).map((b) => b.location).filter(Boolean);
+          draft.buses = mergeBusesPreservingRuntime(draft.buses || [], prevLocs, routes);
+          return draft;
+        });
+        if (isInitialRoutesSnapshot) {
+          isInitialRoutesSnapshot = false;
+          return;
+        }
+        emitDbSync('routes');
+      },
+      (error) => {
+        if (!auth.currentUser?.uid) {
+          leaveProtectedRooms();
+          return;
+        }
+        handleFirestoreError(error, OperationType.LIST, 'routes');
+      }
+    )
+  );
+
+  let isInitialLocsSnapshot = true;
+  adminUnsubs.push(
+    onSnapshot(
+      query(collection(db, 'locations'), limit(100)),
+      (snap) => {
+        latestLocations = snap.docs.map(cleanDoc);
+        setState((draft) => {
+          draft.buses = mergeBusesPreservingRuntime(draft.buses || [], latestLocations, draft.routes || []);
+          return draft;
+        });
+        if (isInitialLocsSnapshot) {
+          isInitialLocsSnapshot = false;
+          return;
+        }
+        emitDbSync('locations');
+      },
+      (error) => {
+        if (!auth.currentUser?.uid) {
+          leaveProtectedRooms();
+          return;
+        }
+        handleFirestoreError(error, OperationType.LIST, 'locations');
       }
     )
   );

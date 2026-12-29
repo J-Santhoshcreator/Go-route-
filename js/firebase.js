@@ -19,14 +19,25 @@ import {
   signOut,
   updatePassword,
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import { doc, getDocFromServer, getFirestore, initializeFirestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 
-export const db = firebaseConfig.firestoreDatabaseId
-  ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
-  : getFirestore(app);
+const isBrowser = typeof window !== 'undefined';
+
+export const db = isBrowser
+  ? initializeFirestore(
+      app,
+      {
+        experimentalForceLongPolling: true,
+        experimentalLongPollingOptions: { timeoutSeconds: 25 },
+      },
+      firebaseConfig.firestoreDatabaseId || undefined
+    )
+  : firebaseConfig.firestoreDatabaseId
+    ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
+    : getFirestore(app);
 
 export const auth = getAuth(app);
 
@@ -219,17 +230,42 @@ export function subscribeAuthState(callback) {
   return onAuthStateChanged(auth, callback);
 }
 
+function isOfflineOrUnavailableError(error) {
+  const code = error && typeof error === 'object' ? error.code : '';
+  const msg = error instanceof Error ? error.message.toLowerCase() : String(error || '').toLowerCase();
+  return code === 'unavailable' || msg.includes('the client is offline') || msg.includes('could not reach cloud firestore');
+}
+
 async function testConnection() {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
+  if (!firebaseConfig?.projectId || !firebaseConfig?.apiKey || !firebaseConfig?.firestoreDatabaseId) {
+    console.error('Please check your Firebase configuration.');
+    return;
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return;
+  }
+  const ref = doc(db, 'test', 'connection');
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await getDocFromServer(ref);
+      return;
+    } catch (error) {
+      if (!isOfflineOrUnavailableError(error)) {
+        return;
+      }
+      if (attempt === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          return;
+        }
+        continue;
+      }
       console.error('Please check your Firebase configuration.');
     }
   }
 }
 
-if (typeof window !== 'undefined') {
+if (isBrowser) {
   testConnection();
 }
 

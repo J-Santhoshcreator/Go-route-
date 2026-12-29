@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import type { Request, Response } from 'express';
+import { GoogleGenAI } from '@google/genai';
 import { Resend } from 'resend';
 import { createServer as createViteServer } from 'vite';
 
@@ -191,6 +192,87 @@ function buildGoRouteEmailFrame(title: string, bodyHtml: string): string {
       </div>
     </div>
   `.trim();
+}
+
+/* ---------- Gemini AI Auto-Locate Helpers (Server-Side Only) ---------- */
+const AI_AUTO_LOCATE_MODEL = 'gemini-helium';
+const AI_CACHE_TTL_MS = 45_000;
+const aiEstimateCache = new Map<string, { value: Record<string, unknown>; storedAt: number }>();
+
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) return null;
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+}
+
+interface CleanStop {
+  index: number;
+  name: string;
+  state: string;
+  distanceKm: number | null;
+  eta: string | null;
+  lat: number | null;
+  lng: number | null;
+}
+
+function sanitizeStopsPayload(rawStops: unknown): CleanStop[] {
+  if (!Array.isArray(rawStops)) return [];
+  return rawStops
+    .slice(0, 40)
+    .map((item, idx) => {
+      const s = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+      const lat = typeof s.lat === 'number' && Number.isFinite(s.lat) && s.lat >= -90 && s.lat <= 90 ? s.lat : null;
+      const lng = typeof s.lng === 'number' && Number.isFinite(s.lng) && s.lng >= -180 && s.lng <= 180 ? s.lng : null;
+      const distanceKm =
+        s.distanceKm != null && Number.isFinite(Number(s.distanceKm)) ? Math.max(0, Number(s.distanceKm)) : null;
+      return {
+        index: idx,
+        name: sanitizeHeaderLine(s.name || `Stop ${idx + 1}`, 120),
+        state: ['completed', 'current', 'upcoming'].includes(String(s.state)) ? String(s.state) : 'upcoming',
+        distanceKm,
+        eta: s.eta ? sanitizeHeaderLine(s.eta, 20) : null,
+        lat,
+        lng,
+      };
+    })
+    .filter((s) => Boolean(s.name));
+}
+
+function clampCoordToCorridor(
+  lat: number,
+  lng: number,
+  stops: CleanStop[],
+  fallbackIdx: number
+): { lat: number | null; lng: number | null } {
+  const coordStops = stops.filter((s) => s.lat !== null && s.lng !== null) as Array<CleanStop & { lat: number; lng: number }>;
+  if (coordStops.length === 0) {
+    return { lat: null, lng: null };
+  }
+  const lats = coordStops.map((s) => s.lat);
+  const lngs = coordStops.map((s) => s.lng);
+  const minLat = Math.min(...lats) - 0.12;
+  const maxLat = Math.max(...lats) + 0.12;
+  const minLng = Math.min(...lngs) - 0.12;
+  const maxLng = Math.max(...lngs) + 0.12;
+
+  if (
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= minLat &&
+    lat <= maxLat &&
+    lng >= minLng &&
+    lng <= maxLng
+  ) {
+    return { lat: Number(lat.toFixed(6)), lng: Number(lng.toFixed(6)) };
+  }
+  const fallbackStop = stops[Math.min(Math.max(0, fallbackIdx), stops.length - 1)];
+  if (fallbackStop && fallbackStop.lat !== null && fallbackStop.lng !== null) {
+    return { lat: fallbackStop.lat, lng: fallbackStop.lng };
+  }
+  return { lat: coordStops[0].lat, lng: coordStops[0].lng };
 }
 
 async function bootstrap() {
@@ -709,6 +791,202 @@ async function bootstrap() {
       res.json({ sent: true, id: data?.id || null });
     } catch {
       res.status(500).json({ sent: false, error: 'Failed to process emergency alert request.' });
+    }
+  });
+
+  /* ---------- AI Automatic Bus Location Agent (When Staff GPS Is Off) ---------- */
+  app.get('/api/ai/status', (_req: Request, res: Response) => {
+    const enabled = Boolean(String(process.env.GEMINI_API_KEY || '').trim());
+    res.json({
+      enabled,
+      model: AI_AUTO_LOCATE_MODEL,
+    });
+  });
+
+  app.post('/api/ai/auto-locate', async (req: Request, res: Response) => {
+    try {
+      const ai = getGeminiClient();
+      if (!ai) {
+        res.status(503).json({
+          error: 'AI auto-location is not configured yet (missing GEMINI_API_KEY on server).',
+        });
+        return;
+      }
+
+      const ipKey = `ai-locate:${getClientIpKey(req)}`;
+      if (!checkEmailRateLimit(ipKey, 20, 60_000)) {
+        res.status(429).json({
+          error: 'Too many AI location checks. Please wait a minute and try again.',
+        });
+        return;
+      }
+
+      const body = (req.body || {}) as Record<string, unknown>;
+      const busNumber = String(body.busNumber || '')
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9_-]/g, '')
+        .slice(0, 32);
+      if (!busNumber) {
+        res.status(400).json({ error: 'Valid busNumber is required.' });
+        return;
+      }
+
+      const stops = sanitizeStopsPayload(body.stops);
+      if (stops.length === 0) {
+        res.status(400).json({ error: 'Route stops are required to estimate bus location.' });
+        return;
+      }
+
+      const currentLocalTime = sanitizeHeaderLine(body.currentLocalTime || '', 12);
+      const forceRefresh = Boolean(body.forceRefresh);
+      const cacheKey = `${busNumber}:${currentLocalTime}`;
+      if (!forceRefresh) {
+        const cached = aiEstimateCache.get(cacheKey);
+        if (cached && Date.now() - cached.storedAt < AI_CACHE_TTL_MS) {
+          res.json({ ...cached.value, cached: true });
+          return;
+        }
+      }
+
+      const busContext = {
+        busNumber,
+        displayCode: sanitizeHeaderLine(body.displayCode || busNumber, 40),
+        type: body.type === 'Private' ? 'Private' : 'Government',
+        origin: sanitizeHeaderLine(body.origin || stops[0].name, 120),
+        destination: sanitizeHeaderLine(body.destination || stops[stops.length - 1].name, 120),
+        departureTime: sanitizeHeaderLine(body.departureTime || '', 20),
+        tripStatus: sanitizeHeaderLine(body.tripStatus || 'On Time', 40),
+        totalDistanceKm:
+          body.totalDistanceKm != null && Number.isFinite(Number(body.totalDistanceKm))
+            ? Number(body.totalDistanceKm)
+            : null,
+        destinationEta: body.destinationEta ? sanitizeHeaderLine(body.destinationEta, 20) : null,
+        breakLocation: body.breakLocation ? sanitizeHeaderLine(body.breakLocation, 120) : null,
+        breakTime: body.breakTime ? sanitizeHeaderLine(body.breakTime, 20) : null,
+        staffLocationStatus: sanitizeHeaderLine(body.staffLocationStatus || 'unavailable', 32),
+        lastKnownLocation:
+          body.lastKnownLocation && typeof body.lastKnownLocation === 'object'
+            ? body.lastKnownLocation
+            : null,
+        currentLocalTime: currentLocalTime || new Date().toISOString().slice(11, 16),
+        stops,
+      };
+
+      const systemInstruction = [
+        'You are the Go Route AI Automatic Bus Location Agent.',
+        'Your job is to estimate the most likely current bus position along its assigned route when the staff onboard GPS is OFF (unavailable, disconnected, or stale).',
+        'Use: (1) ordered route stops and their coordinates/ETAs, (2) departure time vs currentLocalTime, (3) tripStatus (if Delayed add a realistic ~10-15 min lag; if Boarding place at origin; if Completed place at destination), (4) any stale lastKnownLocation as a strong anchor, and (5) realistic average speeds (~28 km/h Government city, ~50 km/h Private highway).',
+        'Interpolate lat/lng smoothly along the straight line between the two surrounding route stops that have coordinates.',
+        'Always be honest in currentLabel and reasoning: clearly describe it as an AI estimate (never claim hardware GPS is connected). Keep currentLabel under 70 characters and reasoning to 1-2 short sentences.',
+      ].join(' ');
+
+      const interaction = await ai.interactions.create({
+        model: AI_AUTO_LOCATE_MODEL,
+        store: false,
+        system_instruction: systemInstruction,
+        generation_config: { thinking_level: 'low' },
+        input: `Estimate the current location of this bus right now (staff GPS is ${busContext.staffLocationStatus}):\n${JSON.stringify(busContext)}`,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              lat: { type: 'number', description: 'Estimated latitude along the route corridor.' },
+              lng: { type: 'number', description: 'Estimated longitude along the route corridor.' },
+              currentLabel: { type: 'string', description: 'Short human-readable estimated position label.' },
+              activeStopIndex: { type: 'integer', description: 'Zero-based index of the current or most recently passed stop.' },
+              nextStopName: { type: 'string', description: 'Name of the next upcoming stop.' },
+              nextStopDistanceKm: { type: 'number', description: 'Approximate distance in km to nextStopName.' },
+              nextStopEtaMin: { type: 'number', description: 'Approximate minutes to arrive at nextStopName.' },
+              progressPercent: { type: 'number', description: 'Estimated trip progress from 0 to 100.' },
+              confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
+              reasoning: { type: 'string', description: 'Brief 1-2 sentence explanation of how this position was estimated.' },
+            },
+            required: [
+              'lat',
+              'lng',
+              'currentLabel',
+              'activeStopIndex',
+              'nextStopName',
+              'nextStopDistanceKm',
+              'nextStopEtaMin',
+              'progressPercent',
+              'confidence',
+              'reasoning',
+            ],
+          },
+        },
+      });
+
+      const rawText = interaction.output_text?.trim() || '';
+      if (!rawText) {
+        res.status(502).json({ error: 'AI agent returned an empty location response.' });
+        return;
+      }
+
+      const parsed = JSON.parse(rawText) as Record<string, unknown>;
+      const activeStopIndex = Math.min(
+        Math.max(0, Math.round(Number(parsed.activeStopIndex) || 0)),
+        stops.length - 1
+      );
+      const coords = clampCoordToCorridor(Number(parsed.lat), Number(parsed.lng), stops, activeStopIndex);
+      const nextStopIdx = Math.min(activeStopIndex + 1, stops.length - 1);
+      const safeLabel = sanitizeHeaderLine(
+        parsed.currentLabel || `AI Estimated: Near ${stops[activeStopIndex].name}`,
+        140
+      );
+      const confidence = ['high', 'medium', 'low'].includes(String(parsed.confidence))
+        ? String(parsed.confidence)
+        : 'medium';
+
+      const result = {
+        busNumber,
+        lat: coords.lat,
+        lng: coords.lng,
+        currentLabel: safeLabel,
+        activeStopIndex,
+        nextStopName: sanitizeHeaderLine(parsed.nextStopName || stops[nextStopIdx].name, 120),
+        nextStopDistanceKm: Number.isFinite(Number(parsed.nextStopDistanceKm))
+          ? Math.max(0, Math.min(5000, Math.round(Number(parsed.nextStopDistanceKm) * 10) / 10))
+          : null,
+        nextStopEtaMin: Number.isFinite(Number(parsed.nextStopEtaMin))
+          ? Math.max(0, Math.min(1440, Math.round(Number(parsed.nextStopEtaMin))))
+          : null,
+        progressPercent: Number.isFinite(Number(parsed.progressPercent))
+          ? Math.max(0, Math.min(100, Math.round(Number(parsed.progressPercent))))
+          : null,
+        confidence,
+        reasoning: sanitizeHeaderLine(parsed.reasoning || '', 300),
+        model: AI_AUTO_LOCATE_MODEL,
+        estimatedAt: new Date().toISOString(),
+      };
+
+      if (aiEstimateCache.size > 200) {
+        const cutoff = Date.now() - AI_CACHE_TTL_MS;
+        for (const [k, v] of aiEstimateCache.entries()) {
+          if (v.storedAt < cutoff) aiEstimateCache.delete(k);
+        }
+      }
+      aiEstimateCache.set(cacheKey, { value: result, storedAt: Date.now() });
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'AI auto-location request failed.';
+      const status =
+        /429|RESOURCE_EXHAUSTED|quota/i.test(msg)
+          ? 429
+          : /401|403|API_KEY_INVALID|PERMISSION_DENIED/i.test(msg)
+            ? 503
+            : 502;
+      res.status(status).json({
+        error:
+          status === 429
+            ? 'AI quota limit reached. Please try again shortly.'
+            : status === 503
+              ? 'AI auto-location key is invalid or not configured in Settings > Secrets.'
+              : 'Unable to reach AI auto-location agent right now.',
+      });
     }
   });
 
