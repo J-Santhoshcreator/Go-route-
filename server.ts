@@ -26,6 +26,42 @@ interface PendingRazorpayOrder {
 }
 
 const pendingOrders = new Map<string, PendingRazorpayOrder>();
+const REFUND_TOKEN_TTL_MS = 15 * 60 * 1000;
+const REFUND_SIGNING_SECRET =
+  String(process.env.REFUND_SIGNING_SECRET || '').trim() ||
+  crypto.randomBytes(32).toString('hex');
+const consumedRefundPayments = new Map<string, number>();
+
+function issueRefundToken(paymentId: string): string {
+  const exp = Date.now() + REFUND_TOKEN_TTL_MS;
+  const payload = `${paymentId}.${exp}`;
+  const sig = crypto.createHmac('sha256', REFUND_SIGNING_SECRET).update(payload).digest('hex');
+  return `${exp}.${sig}`;
+}
+
+function verifyRefundToken(paymentId: string, token: string): boolean {
+  const parts = String(token || '').split('.');
+  if (parts.length !== 2) return false;
+  const [expRaw, sigRaw] = parts;
+  const exp = Number(expRaw);
+  if (!Number.isFinite(exp) || exp < Date.now() || !/^[a-f0-9]{64}$/i.test(sigRaw)) {
+    return false;
+  }
+  const now = Date.now();
+  if (consumedRefundPayments.size > 5000) {
+    for (const [k, ts] of consumedRefundPayments.entries()) {
+      if (now - ts > REFUND_TOKEN_TTL_MS) consumedRefundPayments.delete(k);
+    }
+  }
+  if (consumedRefundPayments.has(paymentId)) return false;
+  const expectedSig = crypto
+    .createHmac('sha256', REFUND_SIGNING_SECRET)
+    .update(`${paymentId}.${expRaw}`)
+    .digest('hex');
+  const sigBuf = Buffer.from(sigRaw.toLowerCase(), 'utf8');
+  const expBuf = Buffer.from(expectedSig.toLowerCase(), 'utf8');
+  return sigBuf.length === expBuf.length && crypto.timingSafeEqual(sigBuf, expBuf);
+}
 
 function pruneExpiredOrders() {
   const cutoff = Date.now() - 30 * 60 * 1000;
@@ -443,24 +479,26 @@ async function bootstrap() {
           headers: { Authorization: `Basic ${authHeader}` },
         }
       );
-      if (payRes.ok) {
-        const payData = (await payRes.json()) as {
-          status?: string;
-          amount?: number;
-          order_id?: string;
-        };
-        if (payData.order_id && payData.order_id !== orderId) {
-          res.status(400).json({ error: 'Payment does not match the created Razorpay order.' });
-          return;
-        }
-        if (payData.status && !['captured', 'authorized'].includes(payData.status)) {
-          res.status(400).json({ error: `Razorpay payment status is ${payData.status}.` });
-          return;
-        }
-        if (expected && typeof payData.amount === 'number' && payData.amount < expected.amountPaise) {
-          res.status(400).json({ error: 'Paid amount is less than expected ticket fare.' });
-          return;
-        }
+      if (!payRes.ok) {
+        res.status(502).json({ error: 'Unable to confirm payment status with Razorpay. Please try again.' });
+        return;
+      }
+      const payData = (await payRes.json()) as {
+        status?: string;
+        amount?: number;
+        order_id?: string;
+      };
+      if (payData.order_id && payData.order_id !== orderId) {
+        res.status(400).json({ error: 'Payment does not match the created Razorpay order.' });
+        return;
+      }
+      if (!payData.status || !['captured', 'authorized'].includes(payData.status)) {
+        res.status(400).json({ error: `Razorpay payment status is ${payData.status || 'unknown'}.` });
+        return;
+      }
+      if (expected && typeof payData.amount === 'number' && payData.amount < expected.amountPaise) {
+        res.status(400).json({ error: 'Paid amount is less than expected ticket fare.' });
+        return;
       }
 
       pendingOrders.delete(orderId);
@@ -472,6 +510,7 @@ async function bootstrap() {
         amountInr: expected?.amountInr ?? null,
         currency: 'INR',
         paidAt: new Date().toISOString(),
+        refundToken: issueRefundToken(paymentId),
       });
     } catch (err) {
       res.status(500).json({
@@ -489,8 +528,13 @@ async function bootstrap() {
       }
       const body = (req.body || {}) as Record<string, unknown>;
       const paymentId = String(body.paymentId || '').trim();
+      const refundToken = String(body.refundToken || '').trim();
       if (!isSafeExternalId(paymentId)) {
         res.status(400).json({ error: 'Invalid Razorpay paymentId for refund.' });
+        return;
+      }
+      if (!verifyRefundToken(paymentId, refundToken)) {
+        res.status(403).json({ error: 'Unauthorized or expired refund authorization token.' });
         return;
       }
 
@@ -518,6 +562,7 @@ async function bootstrap() {
         return;
       }
 
+      consumedRefundPayments.set(paymentId, Date.now());
       res.json({ refunded: true, paymentProvider: 'razorpay', refundId: data.id || paymentId });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Refund error.' });

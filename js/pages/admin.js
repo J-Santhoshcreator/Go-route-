@@ -44,6 +44,7 @@ import {
   downloadTextFile,
   escapeHtml,
   formatDateTime,
+  isSafeImageUrl,
   normalizeBusNumber,
   renderStaffAvatar,
   statusBadgeClass,
@@ -1657,7 +1658,8 @@ function openQrPreviewModal(bus, refreshFn) {
       const errEl = backdrop.querySelector('#qr-photo-err');
 
       const updatePreview = (url) => {
-        workingPhotoUrl = String(url || '').trim();
+        const candidate = String(url || '').trim();
+        workingPhotoUrl = candidate && isSafeImageUrl(candidate) ? candidate : '';
         if (previewBox) {
           previewBox.innerHTML = workingPhotoUrl
             ? `<img class="qr-photo-img" src="${escapeHtml(workingPhotoUrl)}" alt="QR Code photo for ${escapeHtml(bus.displayCode || bus.busNumber)}" />`
@@ -1718,6 +1720,9 @@ function openQrPreviewModal(bus, refreshFn) {
           errEl.hidden = true;
           try {
             const val = String(backdrop.querySelector('#qr-photo-url')?.value || '').trim();
+            if (val && !isSafeImageUrl(val)) {
+              throw new Error('Enter a valid https:// image link or upload an image file.');
+            }
             if (val.length > 100000) {
               throw new Error('QR photo exceeds size limit. Choose a smaller image.');
             }

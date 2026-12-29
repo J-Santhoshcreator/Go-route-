@@ -63,13 +63,14 @@ export async function fetchPaymentGatewayConfig() {
 }
 
 export async function refundVerifiedPayment(payment) {
-  if (!payment?.paymentId) return null;
+  if (!payment?.paymentId || !payment?.refundToken) return null;
   try {
     return await apiJson('/api/payments/refund', {
       method: 'POST',
       body: JSON.stringify({
         paymentProvider: 'razorpay',
         paymentId: payment.paymentId,
+        refundToken: payment.refundToken,
       }),
     });
   } catch {

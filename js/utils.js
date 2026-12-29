@@ -11,6 +11,18 @@ export function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
+export function isSafeImageUrl(value) {
+  const raw = String(value || '').trim();
+  if (!raw) return false;
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(raw)) return true;
+  try {
+    const parsed = new URL(raw, typeof window !== 'undefined' ? window.location.origin : 'https://localhost');
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
 export function normalizeBusNumber(value) {
   return String(value || '')
     .trim()
