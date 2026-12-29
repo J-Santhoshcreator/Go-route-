@@ -31,7 +31,7 @@ import {
   renderRoutePage,
 } from './pages/passenger.js';
 import { renderStaffLoginPage, renderStaffSection } from './pages/staff.js';
-import { renderAdminLoginPage, renderAdminSection } from './pages/admin.js';
+import { renderAdminSection } from './pages/admin.js';
 import {
   initRealtimeSocket,
   joinAdminRoom,
@@ -52,6 +52,7 @@ import {
   getState,
   getTrackedRequestIds,
   markDecisionSeen,
+  purgeSensitiveCachedState,
   subscribe,
 } from './store.js';
 import { closeModal, openModal, showToast } from './ui.js';
@@ -213,17 +214,15 @@ function renderRoute({ preserveScroll = false } = {}) {
     return;
   }
 
-  // Admin Portal
+  // Admin Portal — strictly guarded: direct #/admin URLs are blocked without a verified in-memory session
   if (segments[0] === 'admin') {
-    if (getAdminSession()) {
-      joinAdminRoom();
-    } else if (segments[1] !== 'login' && auth.currentUser) {
-      restorePortalSessionIfNeeded('admin');
-    }
-    if (segments[1] === 'login') {
-      renderAdminLoginPage(appRoot, navigate);
+    if (!getAdminSession()) {
+      window.history.replaceState(null, '', `${window.location.pathname}#/`);
+      syncTrackedRequestSubscriptions();
+      renderLookupPage(appRoot, navigate);
       return;
     }
+    joinAdminRoom();
     renderAdminSection(appRoot, segments[1] || 'dashboard', navigate);
     return;
   }
@@ -345,6 +344,7 @@ subscribeAuthState(async (user) => {
   if (!user) {
     clearSession();
     clearAdminSession();
+    purgeSensitiveCachedState();
     leaveProtectedRooms();
     if (segments[0] === 'staff' || segments[0] === 'admin') {
       renderRoute({ preserveScroll: true });
@@ -363,8 +363,11 @@ subscribeAuthState(async (user) => {
           navigate('#/admin');
           return;
         }
+        renderRoute({ preserveScroll: true });
+      } else {
+        window.history.replaceState(null, '', `${window.location.pathname}#/`);
+        renderRoute({ preserveScroll: true });
       }
-      renderRoute({ preserveScroll: true });
     } else if (segments[0] === 'staff') {
       const staff = await resolveStaffFromCurrentUser(user);
       if (staff && auth.currentUser?.uid === user.uid) {

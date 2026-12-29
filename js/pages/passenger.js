@@ -136,8 +136,6 @@ function renderPassengerLayout({ activeTab = '', busNumber = '', showBottomNav =
             <a href="#/book" class="p-header__link ${activeTab === 'book' ? 'is-active' : ''}">Book Ticket</a>
             <a href="#/contact" class="p-header__link ${activeTab === 'contact' ? 'is-active' : ''}">Contact</a>
             <a href="#/privacy" class="p-header__link hide-xs ${activeTab === 'privacy' ? 'is-active' : ''}">Privacy</a>
-            <a href="#/staff" class="p-header__link hide-xs">Staff</a>
-            <a href="#/admin" class="p-header__link hide-xs">Admin</a>
           </nav>
         </div>
       </header>

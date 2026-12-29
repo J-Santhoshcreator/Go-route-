@@ -49,6 +49,7 @@ import {
   getSavedBookings,
   getSession,
   getState,
+  purgeSensitiveCachedState,
   saveAdminSession,
   savePassengerSession,
   saveSession,
@@ -809,6 +810,7 @@ export async function signInAdminWithEmailPassword(email, password) {
 export async function logoutAdminSession() {
   clearAdminSession();
   clearSession();
+  purgeSensitiveCachedState();
   await signOutFirebase();
 }
 

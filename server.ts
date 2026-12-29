@@ -195,7 +195,37 @@ function buildGoRouteEmailFrame(title: string, bodyHtml: string): string {
 
 async function bootstrap() {
   const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '1mb' }));
+
+  // Defensive security headers (iframe-safe for preview environments)
+  app.use((req: Request, res: Response, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(self), geolocation=(self), microphone=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    if (/^\/(api|admin|staff)(\/|\.html|$)/i.test(req.path)) {
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+      res.setHeader('Cache-Control', 'no-store');
+    }
+    next();
+  });
+
+  // Block direct URL navigation to /admin, /admin/*, /admin.html, and sensitive project files
+  app.use((req: Request, res: Response, next) => {
+    const reqPath = req.path || '';
+    const isBlockedAdminPath = /^\/admin(\/|\.html|$)/i.test(reqPath);
+    const isBlockedSensitiveFile =
+      /^\/(\.env|\.git|firebase-applet-config|firestore\.rules|firebase-blueprint|security_spec|server\.ts|package\.json|bun\.lock|eslint\.config|vite\.config)/i.test(
+        reqPath
+      );
+    if (isBlockedAdminPath || isBlockedSensitiveFile) {
+      res.status(404).type('text/plain').send('404 Not Found');
+      return;
+    }
+    next();
+  });
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true, mode: IS_PROD ? 'production' : 'development', port: PORT });
@@ -208,6 +238,10 @@ async function bootstrap() {
   /* ---------- Razorpay Order Creation ---------- */
   app.post('/api/payments/razorpay/order', async (req: Request, res: Response) => {
     try {
+      if (!checkEmailRateLimit(`pay-order:${getClientIpKey(req)}`, 12, 60_000)) {
+        res.status(429).json({ error: 'Too many payment requests. Please wait a minute.' });
+        return;
+      }
       const { keyId, keySecret } = resolveRazorpayKeys();
       if (!keyId || !keySecret) {
         res.status(503).json({
@@ -278,6 +312,10 @@ async function bootstrap() {
   /* ---------- Razorpay HMAC-SHA256 Signature & Payment Verification ---------- */
   app.post('/api/payments/razorpay/verify', async (req: Request, res: Response) => {
     try {
+      if (!checkEmailRateLimit(`pay-verify:${getClientIpKey(req)}`, 15, 60_000)) {
+        res.status(429).json({ error: 'Too many verification attempts. Please wait a minute.' });
+        return;
+      }
       const { keyId, keySecret } = resolveRazorpayKeys();
       if (!keyId || !keySecret) {
         res.status(503).json({ error: 'Razorpay is not configured on this server.' });
@@ -358,6 +396,10 @@ async function bootstrap() {
   /* ---------- Automatic Razorpay Refund on Seat Conflict or Admin Cancellation ---------- */
   app.post('/api/payments/refund', async (req: Request, res: Response) => {
     try {
+      if (!checkEmailRateLimit(`pay-refund:${getClientIpKey(req)}`, 8, 60_000)) {
+        res.status(429).json({ error: 'Too many refund requests. Please wait a minute.' });
+        return;
+      }
       const body = (req.body || {}) as Record<string, unknown>;
       const paymentId = String(body.paymentId || '').trim();
       if (!isSafeExternalId(paymentId)) {

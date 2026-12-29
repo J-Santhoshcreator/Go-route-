@@ -139,7 +139,7 @@ function wireShellControls(root, navigate) {
     hydratedAdminId = null;
     await logoutAdminSession();
     showToast({ title: 'Logged out', message: 'You have signed out of the Admin Portal.', type: 'info' });
-    navigate('#/admin/login');
+    navigate('#/');
   });
 }
 
@@ -201,7 +201,7 @@ export function renderAdminSection(root, section, navigate) {
   const admin = getAdminSession();
   if (!admin) {
     hydratedAdminId = null;
-    renderAdminLoginPage(root, navigate);
+    navigate('#/');
     return;
   }
 
@@ -219,7 +219,7 @@ export function renderAdminSection(root, section, navigate) {
         hydratedAdminId = null;
         if (err?.status === 401 || err?.status === 403) {
           logoutAdminSession();
-          renderAdminLoginPage(root, navigate);
+          navigate('#/');
         }
       });
   }

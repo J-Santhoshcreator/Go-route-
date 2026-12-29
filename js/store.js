@@ -37,11 +37,25 @@ export function getState() {
   return state;
 }
 
+function sanitizeStateForLocalStorage(fullState) {
+  if (!fullState || typeof fullState !== 'object') return fullState;
+  return {
+    ...fullState,
+    contactMessages: [],
+    ticketBookings: [],
+    activities: [],
+    staffRoster: [],
+    drivers: [],
+    conductors: [],
+    emergencyReports: [],
+  };
+}
+
 export function setState(updater, { silent = false } = {}) {
   const next = typeof updater === 'function' ? updater(structuredClone(state)) : updater;
   state = next;
   try {
-    localStorage.setItem(APP_CONFIG.STORAGE_KEY, JSON.stringify(state));
+    localStorage.setItem(APP_CONFIG.STORAGE_KEY, JSON.stringify(sanitizeStateForLocalStorage(state)));
   } catch {
     // ignore storage quota errors
   }
@@ -49,6 +63,15 @@ export function setState(updater, { silent = false } = {}) {
     listeners.forEach((fn) => fn(state));
   }
   return state;
+}
+
+export function purgeSensitiveCachedState() {
+  state = sanitizeStateForLocalStorage(state);
+  try {
+    localStorage.setItem(APP_CONFIG.STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // ignore storage quota errors
+  }
 }
 
 export function addActivity(text) {
