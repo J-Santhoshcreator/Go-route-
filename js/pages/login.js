@@ -2,17 +2,15 @@
  * GoRoute Unified Role-Based Login Form
  * Single login interface supporting:
  *  - Passenger: Ticket / Booking Number + Direct Ticket Booking Entry
- *  - Staff / Admin: Email & Password, Email ID OTP Link, Google, Apple
+ *  - Staff / Admin: Email & Password, Email ID OTP Link, Google
  * Strictly sign-in only (no disclaimers, no password-setup or self-registration on login form).
  */
 import {
   completeAuthFromEmailOtpLink,
   requestAuthEmailOtpLink,
-  signInAdminWithApple,
   signInAdminWithEmailPassword,
   signInAdminWithGoogle,
   signInPassengerByTicket,
-  signInStaffWithApple,
   signInStaffWithEmailPassword,
   signInStaffWithGoogle,
 } from '../api.js';
@@ -203,10 +201,6 @@ export function renderUnifiedLoginCard({
         <button type="button" id="google-signin-btn" class="btn btn--secondary btn--lg btn--block">
           ${icons.google(18)}
           <span>Continue with Google</span>
-        </button>
-        <button type="button" id="apple-signin-btn" class="btn btn--apple btn--lg btn--block">
-          ${icons.apple(18)}
-          <span>Continue with Apple</span>
         </button>
         ${
           currentEmail || unauthorizedEmail
@@ -405,7 +399,6 @@ export function renderUnifiedLoginCard({
       const otpChangeEmailBtn = contentHost.querySelector('#otp-change-email-btn');
 
       const googleBtn = contentHost.querySelector('#google-signin-btn');
-      const appleBtn = contentHost.querySelector('#apple-signin-btn');
       const switchBtn = contentHost.querySelector('#switch-google-acct-btn');
 
       emailInput?.addEventListener('input', () => {
@@ -624,11 +617,6 @@ export function renderUnifiedLoginCard({
       googleBtn?.addEventListener('click', () => {
         const fn = activeRole === 'admin' ? signInAdminWithGoogle : signInStaffWithGoogle;
         handleOAuthSignIn(fn, googleBtn, 'Signing in with Google...');
-      });
-
-      appleBtn?.addEventListener('click', () => {
-        const fn = activeRole === 'admin' ? signInAdminWithApple : signInStaffWithApple;
-        handleOAuthSignIn(fn, appleBtn, 'Signing in with Apple...');
       });
 
       switchBtn?.addEventListener('click', async () => {

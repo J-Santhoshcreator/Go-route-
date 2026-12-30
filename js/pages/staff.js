@@ -883,7 +883,7 @@ function renderStaffProfile(root, session, navigate) {
           <div class="card__header" style="margin-bottom:0;">
             <h2 class="card__title">Account Security</h2>
             <span class="badge ${passwordLinked ? 'badge--success' : 'badge--neutral'}">
-              ${passwordLinked ? 'Password Linked' : 'Google / Apple / OTP'}
+              ${passwordLinked ? 'Password Linked' : 'Google / OTP'}
             </span>
           </div>
           <p class="text-sm text-muted">

@@ -6,7 +6,6 @@ import { initializeApp } from 'firebase/app';
 import {
   EmailAuthProvider,
   GoogleAuthProvider,
-  OAuthProvider,
   getAuth,
   isSignInWithEmailLink,
   onAuthStateChanged,
@@ -43,10 +42,6 @@ export const auth = getAuth(app);
 
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
-
-export const appleProvider = new OAuthProvider('apple.com');
-appleProvider.addScope('email');
-appleProvider.addScope('name');
 
 const PENDING_EMAIL_LINK_KEY = 'goroute_pending_email_link_v1';
 
@@ -117,11 +112,6 @@ export function handleFirestoreError(error, operationType, path) {
 
 export async function signInWithGoogle() {
   const cred = await signInWithPopup(auth, googleProvider);
-  return cred.user;
-}
-
-export async function signInWithApple() {
-  const cred = await signInWithPopup(auth, appleProvider);
   return cred.user;
 }
 

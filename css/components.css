@@ -1178,17 +1178,6 @@
   margin-top: var(--space-4);
 }
 
-.btn--apple {
-  background: #111827;
-  color: #ffffff;
-  border: 1px solid #111827;
-}
-
-.btn--apple:hover:not(:disabled) {
-  background: #1f2937;
-  color: #ffffff;
-}
-
 .auth-method-tabs {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

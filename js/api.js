@@ -17,7 +17,6 @@ import {
   phoneToKey,
   sendCurrentUserPasswordReset,
   sendEmailOtpSignInLink,
-  signInWithApple,
   signInWithEmailPassword,
   signInWithGoogle,
   signOutFirebase,
@@ -678,12 +677,22 @@ export async function resolveAdminFromCurrentUser(user = auth.currentUser) {
   return session;
 }
 
-function mapFirebaseAuthError(err) {
+function mapFirebaseAuthError(err, providerLabel = '') {
   const code = err?.code || '';
   const host = typeof window !== 'undefined' ? window.location.hostname : '';
   if (code === 'auth/operation-not-allowed') {
+    if (providerLabel === 'google') {
+      return new Error(
+        'Google Sign-In is not enabled yet in Firebase Authentication → Sign-in method → Google.'
+      );
+    }
     return new Error(
       'Email ID OTP (passwordless link) sign-in is not yet enabled in Firebase Authentication Console. Enable "Email link (passwordless sign-in)" under Authentication → Sign-in method → Email/Password, or use Password or Google sign-in.'
+    );
+  }
+  if (code === 'auth/account-exists-with-different-credential') {
+    return new Error(
+      'An account already exists with this email using a different sign-in method. Please sign in with your original provider (Password, Google, or Email link).'
     );
   }
   if (code === 'auth/unauthorized-domain' || code === 'auth/unauthorized-continue-uri' || code === 'auth/invalid-continue-uri') {
@@ -764,29 +773,13 @@ export async function signInAdminWithGoogle() {
   try {
     user = await signInWithGoogle();
   } catch (err) {
-    throw mapFirebaseAuthError(err);
+    throw mapFirebaseAuthError(err, 'google');
   }
   if (!user?.email || !user?.emailVerified) {
     clearAdminSession();
     clearSession();
     await signOutFirebase();
     throw new Error('A verified Google email address is required for administrator access.');
-  }
-  return completeAdminAuth(user);
-}
-
-export async function signInAdminWithApple() {
-  let user;
-  try {
-    user = await signInWithApple();
-  } catch (err) {
-    throw mapFirebaseAuthError(err);
-  }
-  if (!user?.email || !user?.emailVerified) {
-    clearAdminSession();
-    clearSession();
-    await signOutFirebase();
-    throw new Error('A verified Apple email address is required for administrator access.');
   }
   return completeAdminAuth(user);
 }
@@ -938,29 +931,13 @@ export async function signInStaffWithGoogle() {
   try {
     user = await signInWithGoogle();
   } catch (err) {
-    throw mapFirebaseAuthError(err);
+    throw mapFirebaseAuthError(err, 'google');
   }
   if (!user?.email || !user?.emailVerified) {
     clearSession();
     clearAdminSession();
     await signOutFirebase();
     throw new Error('A verified Google email address is required for staff sign-in.');
-  }
-  return completeStaffAuth(user);
-}
-
-export async function signInStaffWithApple() {
-  let user;
-  try {
-    user = await signInWithApple();
-  } catch (err) {
-    throw mapFirebaseAuthError(err);
-  }
-  if (!user?.email || !user?.emailVerified) {
-    clearSession();
-    clearAdminSession();
-    await signOutFirebase();
-    throw new Error('A verified Apple email address is required for staff sign-in.');
   }
   return completeStaffAuth(user);
 }

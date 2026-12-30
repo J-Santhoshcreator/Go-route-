@@ -233,31 +233,31 @@ function renderPassengerLayout({ activeTab = '', busNumber = '', showBottomNav =
   const encodedBus = busNumber ? encodeURIComponent(normalizeBusNumber(busNumber)) : '';
   const isLocationActive = ['location', 'route', 'map'].includes(activeTab);
 
-  const navMode = showBottomNav && encodedBus ? 'bus' : 'home';
-  const navItems =
-    navMode === 'bus'
-      ? [
-          { key: 'home', label: 'Overview', href: `#/bus/${encodedBus}`, icon: icons.home(19), active: activeTab === 'home', badge: 0 },
-          { key: 'location', label: 'Location', href: `#/bus/${encodedBus}/location`, icon: icons.mapPin(19), active: isLocationActive, badge: 0 },
-          { key: 'extra-time', label: 'Extra Time', href: `#/bus/${encodedBus}/extra-time`, icon: icons.clock(19), active: activeTab === 'extra-time', badge: 0 },
-          { key: 'requests', label: 'Status', href: `#/bus/${encodedBus}/requests`, icon: icons.bell(19), active: activeTab === 'requests', badge: updatedCount },
-          { key: 'emergency', label: 'Emergency', href: `#/bus/${encodedBus}/emergency`, icon: icons.alert(19), active: activeTab === 'emergency', badge: 0 },
-        ]
-      : [
-          { key: 'lookup', label: 'Find Bus', href: '#/', icon: icons.search(19), active: activeTab === 'lookup', badge: 0 },
-          { key: 'book', label: 'Book Ticket', href: '#/book', icon: icons.ticket(19), active: activeTab === 'book', badge: 0 },
-          { key: 'contact', label: 'Contact', href: '#/contact', icon: icons.mail(19), active: activeTab === 'contact', badge: 0 },
-          { key: 'privacy', label: 'Privacy', href: '#/privacy', icon: icons.shield(19), active: activeTab === 'privacy', badge: 0 },
-        ];
+  const showBusLiquidNav = Boolean(showBottomNav && encodedBus);
 
-  const activeIdx = Math.max(
-    0,
-    navItems.findIndex((item) => item.active)
-  );
-  const hasMatch = navItems.some((item) => item.active);
-  const navSignature = navMode === 'bus' ? `bus:${encodedBus}` : 'home';
-
-  syncPersistentPassengerNav({ navMode, navSignature, navItems, activeIdx, hasMatch });
+  if (showBusLiquidNav) {
+    const navItems = [
+      { key: 'home', label: 'Overview', href: `#/bus/${encodedBus}`, icon: icons.home(19), active: activeTab === 'home', badge: 0 },
+      { key: 'location', label: 'Location', href: `#/bus/${encodedBus}/location`, icon: icons.mapPin(19), active: isLocationActive, badge: 0 },
+      { key: 'extra-time', label: 'Extra Time', href: `#/bus/${encodedBus}/extra-time`, icon: icons.clock(19), active: activeTab === 'extra-time', badge: 0 },
+      { key: 'requests', label: 'Status', href: `#/bus/${encodedBus}/requests`, icon: icons.bell(19), active: activeTab === 'requests', badge: updatedCount },
+      { key: 'emergency', label: 'Emergency', href: `#/bus/${encodedBus}/emergency`, icon: icons.alert(19), active: activeTab === 'emergency', badge: 0 },
+    ];
+    const activeIdx = Math.max(
+      0,
+      navItems.findIndex((item) => item.active)
+    );
+    const hasMatch = navItems.some((item) => item.active);
+    syncPersistentPassengerNav({
+      navMode: 'bus',
+      navSignature: `bus:${encodedBus}`,
+      navItems,
+      activeIdx,
+      hasMatch,
+    });
+  } else {
+    removePersistentPassengerNav();
+  }
 
   return `
     <div class="p-shell">
@@ -273,11 +273,11 @@ function renderPassengerLayout({ activeTab = '', busNumber = '', showBottomNav =
         </div>
       </header>
 
-      <main id="app-main" class="p-main">
+      <main id="app-main" class="p-main ${showBusLiquidNav ? '' : 'p-main--no-bnav'}">
         ${contentHtml}
       </main>
 
-      <footer class="p-footer p-footer--with-bnav">
+      <footer class="p-footer ${showBusLiquidNav ? 'p-footer--with-bnav' : ''}">
         <div class="p-footer__inner p-footer__inner--credit">
           <span class="p-footer__credit">Developed by <strong class="p-footer__developer">Santhosh J</strong></span>
         </div>
