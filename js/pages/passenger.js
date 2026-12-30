@@ -129,47 +129,97 @@ function isOwnedByCurrentDevice(req, deviceId, trackedIds) {
   return trackedIds.includes(req.requestId);
 }
 
-let lastLiquidNav = { mode: '', idx: -1 };
+const PERSISTENT_NAV_ID = 'passenger-bnav-persistent';
 let liquidNavListenerReady = false;
 
 function ensureLiquidNavClickGlide() {
   if (liquidNavListenerReady || typeof document === 'undefined') return;
   liquidNavListenerReady = true;
   document.addEventListener('click', (ev) => {
-    const item = ev.target?.closest?.('.p-bnav__item[data-nav-idx]');
+    const item = ev.target?.closest?.(`#${PERSISTENT_NAV_ID} .p-bnav__item[data-nav-idx]`);
     if (!item) return;
     const nav = item.closest('.p-bnav');
     if (!nav) return;
     const idx = Number(item.dataset.navIdx);
-    const mode = nav.dataset.navMode || '';
     if (!Number.isFinite(idx)) return;
-    const currentIdx = Number(nav.style.getPropertyValue('--active-idx'));
-    if (Number.isFinite(currentIdx)) {
-      lastLiquidNav = { mode, idx: currentIdx };
-    }
+    nav.classList.remove('is-no-active');
     nav.style.setProperty('--active-idx', String(idx));
     nav.querySelectorAll('.p-bnav__item').forEach((el) => {
-      el.classList.toggle('is-active', el === item);
+      const active = el === item;
+      el.classList.toggle('is-active', active);
+      if (active) el.setAttribute('aria-current', 'page');
+      else el.removeAttribute('aria-current');
     });
   });
 }
 
-function scheduleLiquidNavSettle(mode, targetIdx) {
-  if (typeof window === 'undefined') return;
-  window.requestAnimationFrame(() => {
-    window.requestAnimationFrame(() => {
-      const nav = document.querySelector(`.p-bnav[data-nav-mode="${mode}"]`);
-      if (nav) {
-        nav.style.setProperty('--active-idx', String(targetIdx));
+export function removePersistentPassengerNav() {
+  if (typeof document === 'undefined') return;
+  const existing = document.getElementById(PERSISTENT_NAV_ID);
+  if (existing) existing.remove();
+}
+
+function syncPersistentPassengerNav({ navMode, navSignature, navItems, activeIdx, hasMatch }) {
+  if (typeof document === 'undefined') return;
+  ensureLiquidNavClickGlide();
+
+  let nav = document.getElementById(PERSISTENT_NAV_ID);
+  const needsRebuild = !nav || nav.dataset.navSig !== navSignature;
+
+  if (needsRebuild) {
+    if (!nav) {
+      nav = document.createElement('nav');
+      nav.id = PERSISTENT_NAV_ID;
+      nav.className = 'p-bnav';
+      document.body.appendChild(nav);
+    }
+    nav.dataset.navMode = navMode;
+    nav.dataset.navSig = navSignature;
+    nav.setAttribute('aria-label', navMode === 'bus' ? 'Bus quick navigation' : 'Passenger quick navigation');
+    nav.style.setProperty('--tab-count', String(navItems.length));
+    nav.style.setProperty('--active-idx', String(activeIdx));
+    nav.classList.toggle('is-no-active', !hasMatch);
+    nav.innerHTML = `
+      <span class="p-bnav__indicator" aria-hidden="true"></span>
+      ${navItems
+        .map(
+          (item, idx) => `
+        <a class="p-bnav__item ${item.active ? 'is-active' : ''}" data-nav-idx="${idx}" data-nav-key="${item.key}" href="${item.href}" ${item.active ? 'aria-current="page"' : ''}>
+          <span class="p-bnav__icon">${item.icon}</span>
+          <span class="p-bnav__label">${escapeHtml(item.label)}</span>
+          <span class="p-bnav__badge" ${item.badge > 0 ? '' : 'hidden'}>${item.badge > 0 ? item.badge : ''}</span>
+        </a>`
+        )
+        .join('')}
+    `;
+    return;
+  }
+
+  nav.classList.toggle('is-no-active', !hasMatch);
+  nav.style.setProperty('--active-idx', String(activeIdx));
+
+  nav.querySelectorAll('.p-bnav__item[data-nav-key]').forEach((el) => {
+    const item = navItems.find((n) => n.key === el.dataset.navKey);
+    if (!item) return;
+    el.classList.toggle('is-active', item.active);
+    if (item.active) el.setAttribute('aria-current', 'page');
+    else el.removeAttribute('aria-current');
+    if (el.getAttribute('href') !== item.href) {
+      el.setAttribute('href', item.href);
+    }
+    const badgeEl = el.querySelector('.p-bnav__badge');
+    if (badgeEl) {
+      if (item.badge > 0) {
+        badgeEl.textContent = String(item.badge);
+        badgeEl.hidden = false;
+      } else {
+        badgeEl.hidden = true;
       }
-      lastLiquidNav = { mode, idx: targetIdx };
-    });
+    }
   });
 }
 
 function renderPassengerLayout({ activeTab = '', busNumber = '', showBottomNav = false, contentHtml = '' }) {
-  ensureLiquidNavClickGlide();
-
   const deviceId = getOrCreateDeviceId();
   const trackedIds = getTrackedRequestIds();
   const s = getState();
@@ -183,31 +233,31 @@ function renderPassengerLayout({ activeTab = '', busNumber = '', showBottomNav =
   const encodedBus = busNumber ? encodeURIComponent(normalizeBusNumber(busNumber)) : '';
   const isLocationActive = ['location', 'route', 'map'].includes(activeTab);
 
-  const busNavMode = showBottomNav && encodedBus ? 'bus' : '';
+  const navMode = showBottomNav && encodedBus ? 'bus' : 'home';
   const navItems =
-    busNavMode === 'bus'
+    navMode === 'bus'
       ? [
-          { key: 'home', label: 'Overview', href: `#/bus/${encodedBus}`, icon: icons.home(19), active: activeTab === 'home' },
-          { key: 'location', label: 'Location', href: `#/bus/${encodedBus}/location`, icon: icons.mapPin(19), active: isLocationActive },
-          { key: 'extra-time', label: 'Extra Time', href: `#/bus/${encodedBus}/extra-time`, icon: icons.clock(19), active: activeTab === 'extra-time' },
+          { key: 'home', label: 'Overview', href: `#/bus/${encodedBus}`, icon: icons.home(19), active: activeTab === 'home', badge: 0 },
+          { key: 'location', label: 'Location', href: `#/bus/${encodedBus}/location`, icon: icons.mapPin(19), active: isLocationActive, badge: 0 },
+          { key: 'extra-time', label: 'Extra Time', href: `#/bus/${encodedBus}/extra-time`, icon: icons.clock(19), active: activeTab === 'extra-time', badge: 0 },
           { key: 'requests', label: 'Status', href: `#/bus/${encodedBus}/requests`, icon: icons.bell(19), active: activeTab === 'requests', badge: updatedCount },
-          { key: 'emergency', label: 'Emergency', href: `#/bus/${encodedBus}/emergency`, icon: icons.alert(19), active: activeTab === 'emergency' },
+          { key: 'emergency', label: 'Emergency', href: `#/bus/${encodedBus}/emergency`, icon: icons.alert(19), active: activeTab === 'emergency', badge: 0 },
         ]
-      : [];
+      : [
+          { key: 'lookup', label: 'Find Bus', href: '#/', icon: icons.search(19), active: activeTab === 'lookup', badge: 0 },
+          { key: 'book', label: 'Book Ticket', href: '#/book', icon: icons.ticket(19), active: activeTab === 'book', badge: 0 },
+          { key: 'contact', label: 'Contact', href: '#/contact', icon: icons.mail(19), active: activeTab === 'contact', badge: 0 },
+          { key: 'privacy', label: 'Privacy', href: '#/privacy', icon: icons.shield(19), active: activeTab === 'privacy', badge: 0 },
+        ];
 
   const activeIdx = Math.max(
     0,
     navItems.findIndex((item) => item.active)
   );
   const hasMatch = navItems.some((item) => item.active);
-  const startIdx =
-    busNavMode && lastLiquidNav.mode === busNavMode && lastLiquidNav.idx >= 0 && lastLiquidNav.idx < navItems.length
-      ? lastLiquidNav.idx
-      : activeIdx;
+  const navSignature = navMode === 'bus' ? `bus:${encodedBus}` : 'home';
 
-  if (busNavMode && hasMatch) {
-    scheduleLiquidNavSettle(busNavMode, activeIdx);
-  }
+  syncPersistentPassengerNav({ navMode, navSignature, navItems, activeIdx, hasMatch });
 
   return `
     <div class="p-shell">
@@ -223,38 +273,15 @@ function renderPassengerLayout({ activeTab = '', busNumber = '', showBottomNav =
         </div>
       </header>
 
-      <main id="app-main" class="p-main ${busNavMode ? '' : 'p-main--no-bnav'}">
+      <main id="app-main" class="p-main">
         ${contentHtml}
       </main>
 
-      <footer class="p-footer ${busNavMode ? 'p-footer--with-bnav' : ''}">
+      <footer class="p-footer p-footer--with-bnav">
         <div class="p-footer__inner p-footer__inner--credit">
           <span class="p-footer__credit">Developed by <strong class="p-footer__developer">Santhosh J</strong></span>
         </div>
       </footer>
-
-      ${
-        busNavMode
-          ? `<nav
-              class="p-bnav ${hasMatch ? '' : 'is-no-active'}"
-              data-nav-mode="${busNavMode}"
-              style="--tab-count: ${navItems.length}; --active-idx: ${startIdx};"
-              aria-label="Bus quick navigation"
-            >
-              <span class="p-bnav__indicator" aria-hidden="true"></span>
-              ${navItems
-                .map(
-                  (item, idx) => `
-                <a class="p-bnav__item ${item.active ? 'is-active' : ''}" data-nav-idx="${idx}" href="${item.href}" ${item.active ? 'aria-current="page"' : ''}>
-                  <span class="p-bnav__icon">${item.icon}</span>
-                  <span class="p-bnav__label">${escapeHtml(item.label)}</span>
-                  ${item.badge > 0 ? `<span class="p-bnav__badge">${item.badge}</span>` : ''}
-                </a>`
-                )
-                .join('')}
-            </nav>`
-          : ''
-      }
     </div>
   `;
 }

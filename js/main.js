@@ -20,6 +20,7 @@ import {
   subscribeAuthState,
 } from './firebase.js';
 import {
+  removePersistentPassengerNav,
   renderBookTicketPage,
   renderBusHomePage,
   renderContactPage,
@@ -201,6 +202,7 @@ function renderRoute({ preserveScroll = false } = {}) {
 
   // Staff Portal
   if (segments[0] === 'staff') {
+    removePersistentPassengerNav();
     if (getSession()) {
       joinStaffRoom();
     } else if (segments[1] !== 'login' && auth.currentUser) {
@@ -222,6 +224,7 @@ function renderRoute({ preserveScroll = false } = {}) {
       renderLookupPage(appRoot, navigate);
       return;
     }
+    removePersistentPassengerNav();
     joinAdminRoom();
     renderAdminSection(appRoot, segments[1] || 'dashboard', navigate);
     return;

@@ -244,7 +244,9 @@
   position: fixed;
   left: 50%;
   bottom: max(14px, env(safe-area-inset-bottom));
-  transform: translateX(-50%);
+  transform: translate3d(-50%, 0, 0);
+  backface-visibility: hidden;
+  contain: layout style;
   width: min(460px, calc(100vw - 24px));
   height: 62px;
   z-index: 60;
@@ -258,8 +260,8 @@
     rgba(20, 48, 84, 0.92) 0%,
     rgba(15, 36, 66, 0.88) 100%
   );
-  backdrop-filter: blur(28px) saturate(190%);
-  -webkit-backdrop-filter: blur(28px) saturate(190%);
+  backdrop-filter: blur(24px) saturate(185%);
+  -webkit-backdrop-filter: blur(24px) saturate(185%);
   border: 1px solid rgba(148, 197, 253, 0.32);
   box-shadow:
     0 18px 40px rgba(10, 25, 47, 0.32),
@@ -298,10 +300,11 @@
   );
   border: 1px solid rgba(255, 255, 255, 0.95);
   box-shadow:
-    0 6px 18px rgba(8, 22, 42, 0.3),
+    0 6px 18px rgba(8, 22, 42, 0.28),
     inset 0 1px 0 rgba(255, 255, 255, 1);
   transform: translate3d(calc(var(--active-idx) * 100%), 0, 0);
-  transition: transform 0.68s cubic-bezier(0.22, 1.12, 0.36, 1), opacity 0.3s ease;
+  backface-visibility: hidden;
+  transition: transform 0.58s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.28s ease;
   will-change: transform;
   pointer-events: none;
   z-index: 1;
@@ -322,16 +325,16 @@
   height: 100%;
   min-width: 0;
   border-radius: 999px;
-  color: rgba(226, 238, 252, 0.82);
+  color: rgba(226, 238, 252, 0.84);
   font-size: 10.5px;
-  font-weight: 500;
+  font-weight: 600;
   letter-spacing: 0.01em;
   text-decoration: none;
   border: 0;
   background: transparent;
   padding: 4px 6px;
   -webkit-tap-highlight-color: transparent;
-  transition: color 0.45s cubic-bezier(0.22, 1, 0.36, 1), transform 0.28s var(--ease-out);
+  transition: color 0.42s cubic-bezier(0.22, 1, 0.36, 1), transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .p-bnav__item:hover {
@@ -340,23 +343,23 @@
 }
 
 .p-bnav__item:active {
-  transform: scale(0.92);
+  transform: scale(0.97);
 }
 
 .p-bnav__item.is-active {
   color: var(--color-navy);
-  font-weight: 700;
 }
 
 .p-bnav__icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: transform 0.52s cubic-bezier(0.22, 1.18, 0.36, 1);
+  transform: translate3d(0, 0, 0) scale(1);
+  transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .p-bnav__item.is-active .p-bnav__icon {
-  transform: translateY(-1px) scale(1.08);
+  transform: translate3d(0, -1px, 0) scale(1.06);
 }
 
 .p-bnav__item svg {
