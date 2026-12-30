@@ -189,6 +189,7 @@
   padding: var(--space-6);
   max-width: 1320px;
   width: 100%;
+  margin: 0 auto;
 }
 
 /* KPI Grid */
@@ -395,7 +396,17 @@
     grid-template-columns: 1fr;
   }
 
+  .a-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .a-toolbar__filters {
+    width: 100%;
+  }
+
   .stop-editor-row {
     grid-template-columns: 28px 1fr;
+    gap: var(--space-2);
   }
 }
