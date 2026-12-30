@@ -230,6 +230,187 @@ function buildGoRouteEmailFrame(title: string, bodyHtml: string): string {
   `.trim();
 }
 
+function buildCustom404Html(): string {
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>404 — Page Not Found · Go Route</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: linear-gradient(180deg, #f3f7fc 0%, #e7eef7 100%);
+      color: #16243d;
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      background: #ffffff;
+      border-bottom: 1px solid #d9e2ec;
+      padding: 14px 24px;
+    }
+    .brand {
+      max-width: 1120px;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      text-decoration: none;
+      color: #17365d;
+      font-weight: 800;
+      font-size: 18px;
+      letter-spacing: -0.02em;
+    }
+    .brand-mark {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: #17365d;
+      color: #ffffff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: 14px;
+    }
+    main {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 32px 16px;
+    }
+    .card {
+      width: 100%;
+      max-width: 520px;
+      background: #ffffff;
+      border: 1px solid #d9e2ec;
+      border-radius: 20px;
+      padding: 40px 32px;
+      text-align: center;
+      box-shadow: 0 18px 40px -24px rgba(23, 54, 93, 0.25);
+    }
+    .code-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 14px;
+      margin-bottom: 18px;
+      color: #17365d;
+    }
+    .code-num {
+      font-size: clamp(52px, 12vw, 72px);
+      font-weight: 800;
+      line-height: 1;
+      letter-spacing: -0.04em;
+      font-variant-numeric: tabular-nums;
+    }
+    .code-icon {
+      width: 62px;
+      height: 62px;
+      border-radius: 18px;
+      background: #eef4fb;
+      border: 1.5px dashed #9fb7d4;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: #17365d;
+    }
+    h1 {
+      margin: 0 0 10px;
+      font-size: 22px;
+      font-weight: 700;
+      color: #17365d;
+    }
+    p {
+      margin: 0 auto 24px;
+      max-width: 390px;
+      font-size: 14.5px;
+      line-height: 1.6;
+      color: #526277;
+    }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 10px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 11px 20px;
+      border-radius: 10px;
+      font-size: 14px;
+      font-weight: 600;
+      text-decoration: none;
+      transition: transform 0.14s ease, background 0.14s ease;
+    }
+    .btn-primary {
+      background: #17365d;
+      color: #ffffff;
+    }
+    .btn-primary:hover { background: #102a49; }
+    .btn-secondary {
+      background: #eef4fb;
+      color: #17365d;
+      border: 1px solid #d1deed;
+    }
+    .btn-secondary:hover { background: #e3edf8; }
+    footer {
+      text-align: center;
+      padding: 16px;
+      font-size: 12.5px;
+      color: #5c6b7a;
+    }
+    @media (max-width: 480px) {
+      .card { padding: 32px 20px; }
+      .actions { flex-direction: column; }
+      .btn { width: 100%; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <a class="brand" href="/">
+      <span class="brand-mark">GR</span>
+      <span>Go Route</span>
+    </a>
+  </header>
+  <main>
+    <section class="card" aria-labelledby="nf-title">
+      <div class="code-row" aria-hidden="true">
+        <span class="code-num">4</span>
+        <span class="code-icon">
+          <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="3" width="16" height="14" rx="2"/>
+            <path d="M4 11h16"/>
+            <path d="M8 17v3"/>
+            <path d="M16 17v3"/>
+            <circle cx="8" cy="14" r="1"/>
+            <circle cx="16" cy="14" r="1"/>
+          </svg>
+        </span>
+        <span class="code-num">4</span>
+      </div>
+      <h1 id="nf-title">This stop isn't on our route</h1>
+      <p>The page you tried to open doesn't exist or isn't available. Let's get you back to live bus tracking or ticket booking.</p>
+      <div class="actions">
+        <a class="btn btn-primary" href="/#/">Go to Home</a>
+        <a class="btn btn-secondary" href="/#/book">Book a Ticket</a>
+        <a class="btn btn-secondary" href="/#/feedback">Send Feedback</a>
+      </div>
+    </section>
+  </main>
+  <footer>Developed by <strong>Santhosh J</strong></footer>
+</body>
+</html>`;
+}
+
 /* ---------- Gemini AI Auto-Locate Helpers (Server-Side Only) ---------- */
 const AI_AUTO_LOCATE_MODEL = 'gemini-helium';
 const AI_CACHE_TTL_MS = 45_000;
@@ -344,7 +525,14 @@ async function bootstrap() {
         reqPath
       );
     if (isBlockedAdminPath || isBlockedSensitiveFile) {
-      res.status(404).type('text/plain').send('404 Not Found');
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+      res.setHeader('Cache-Control', 'no-store');
+      const acceptsHtml = req.method === 'GET' && String(req.headers.accept || '').includes('text/html') && !req.xhr;
+      if (acceptsHtml && isBlockedAdminPath) {
+        res.status(404).type('text/html').send(buildCustom404Html());
+      } else {
+        res.status(404).type('text/plain').send('404 Not Found');
+      }
       return;
     }
     next();
@@ -1035,15 +1223,45 @@ async function bootstrap() {
     }
   });
 
+  // Unknown API routes always return JSON 404
+  app.use('/api', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
   if (IS_PROD) {
     app.use(express.static(path.resolve(__dirname, 'dist')));
   } else {
+    const allowedDevHtmlPaths = new Set(['/', '/index.html', '/staff', '/staff/', '/staff.html']);
+    app.use((req: Request, res: Response, next) => {
+      if (req.method === 'GET' && String(req.headers.accept || '').includes('text/html')) {
+        const reqPath = req.path || '/';
+        const isViteOrAssetPrefix =
+          /^\/(@|__|api\/|node_modules\/|js\/|css\/|assets\/|public\/|app\/)/i.test(reqPath);
+        const hasNonHtmlExt = /\.[a-z0-9]{1,10}$/i.test(reqPath) && !/\.html$/i.test(reqPath);
+        if (!isViteOrAssetPrefix && !hasNonHtmlExt && !allowedDevHtmlPaths.has(reqPath)) {
+          res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+          res.status(404).type('text/html').send(buildCustom404Html());
+          return;
+        }
+      }
+      next();
+    });
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false },
       appType: 'mpa',
     });
     app.use(vite.middlewares);
   }
+
+  // Branded custom 404 fallback for unmatched browser routes
+  app.use((req: Request, res: Response) => {
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    if (req.method === 'GET' && String(req.headers.accept || '').includes('text/html')) {
+      res.status(404).type('text/html').send(buildCustom404Html());
+      return;
+    }
+    res.status(404).type('text/plain').send('404 Not Found');
+  });
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Go Route server running on http://localhost:${PORT}`);

@@ -26,7 +26,9 @@ import {
   renderContactPage,
   renderEmergencyPage,
   renderExtraTimePage,
+  renderFeedbackPage,
   renderLookupPage,
+  renderNotFoundPage,
   renderPrivacyPage,
   renderRequestStatusPage,
   renderRoutePage,
@@ -238,9 +240,13 @@ function renderRoute({ preserveScroll = false } = {}) {
     return;
   }
 
-  // Separate Contact & Privacy Policy pages
+  // Separate Contact, Feedback & Privacy Policy pages
   if (segments[0] === 'contact') {
     renderContactPage(appRoot);
+    return;
+  }
+  if (segments[0] === 'feedback') {
+    renderFeedbackPage(appRoot);
     return;
   }
   if (segments[0] === 'privacy') {
@@ -262,22 +268,26 @@ function renderRoute({ preserveScroll = false } = {}) {
       renderRequestStatusPage(appRoot, busNumber);
     } else if (sub === 'emergency') {
       renderEmergencyPage(appRoot, busNumber);
-    } else {
+    } else if (!sub) {
       renderBusHomePage(appRoot, busNumber, navigate);
+    } else {
+      renderNotFoundPage(appRoot, path, navigate);
+      return;
     }
     checkPassengerNotifications(getState());
     return;
   }
 
   // Unified Role-Based Login / Default Passenger Ticket Lookup
-  if (segments[0] === 'login') {
+  if (segments.length === 0 || segments[0] === 'login') {
     syncTrackedRequestSubscriptions();
     renderLookupPage(appRoot, navigate);
     return;
   }
 
+  // Custom 404 for unknown hash routes
   syncTrackedRequestSubscriptions();
-  renderLookupPage(appRoot, navigate);
+  renderNotFoundPage(appRoot, path, navigate);
 }
 
 window.addEventListener('hashchange', () => renderRoute());
