@@ -448,10 +448,21 @@ export function mountRouteMap(container, { bus, route, selectedStopId = null, on
           .bindPopup(`<strong>${escapeHtml(bus.displayCode || bus.busNumber)}</strong><br/>Status: ${escapeHtml(loc.status)}`);
       }
 
-      setTimeout(() => map.invalidateSize(), 120);
+      let destroyed = false;
+      const isMapAlive = () => !destroyed && Boolean(map._mapPane) && Boolean(mapEl.isConnected);
+
+      const resizeTimer = setTimeout(() => {
+        if (!isMapAlive()) return;
+        try {
+          map.invalidateSize();
+        } catch {
+          // Map was torn down during resize check
+        }
+      }, 120);
 
       return {
         highlightStop(stopId) {
+          if (!isMapAlive()) return;
           stopMarkers.forEach((marker, id) => {
             const st = validStops.find((s) => s.id === id);
             const active = id === stopId;
@@ -466,7 +477,7 @@ export function mountRouteMap(container, { bus, route, selectedStopId = null, on
           });
         },
         updateBusLocation(nextLoc, nextBus = bus) {
-          if (!nextLoc || typeof nextLoc.lat !== 'number' || typeof nextLoc.lng !== 'number') return;
+          if (!isMapAlive() || !nextLoc || typeof nextLoc.lat !== 'number' || typeof nextLoc.lng !== 'number') return;
           const isAi = nextLoc.status === 'ai-estimated' || nextLoc.isAiEstimate === true;
           const rawLabel = String(nextLoc.currentLabel || '').trim();
           const safeLabel = /^Live GPS\s*\(\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*\)$/i.test(rawLabel)
@@ -498,17 +509,27 @@ export function mountRouteMap(container, { bus, route, selectedStopId = null, on
           }
         },
         recenter() {
+          if (!isMapAlive()) return;
           if (busMarker) map.setView(busMarker.getLatLng(), 13, { animate: true });
           else if (latlngs.length >= 2) map.fitBounds(latlngs, { padding: [36, 36] });
         },
         zoomIn() {
+          if (!isMapAlive()) return;
           map.zoomIn();
         },
         zoomOut() {
+          if (!isMapAlive()) return;
           map.zoomOut();
         },
         destroy() {
-          map.remove();
+          if (destroyed) return;
+          destroyed = true;
+          clearTimeout(resizeTimer);
+          try {
+            if (map._container) map.remove();
+          } catch {
+            // ignore already-removed map container
+          }
         },
       };
     } catch {

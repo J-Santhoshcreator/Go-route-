@@ -12,9 +12,17 @@ import {
   query,
   where,
 } from 'firebase/firestore';
-import { OperationType, auth, db, handleFirestoreError, onBeforeSignOut } from './firebase.js';
+import { OperationType, auth, db, handleFirestoreError, isOfflineOrUnavailableError, onBeforeSignOut } from './firebase.js';
 import { getAdminSession, getSession, setState } from './store.js';
 import { normalizeBusNumber } from './utils.js';
+
+function reportListenerError(error, operationType, path) {
+  if (isOfflineOrUnavailableError(error)) {
+    console.warn(`Firestore listener offline (${path}); waiting to reconnect.`);
+    return;
+  }
+  handleFirestoreError(error, operationType, path);
+}
 
 let activeBusNumber = '';
 let unsubBusDoc = null;
@@ -84,7 +92,7 @@ export function joinBusRoom(busNumber) {
       });
     },
     (error) => {
-      handleFirestoreError(error, OperationType.GET, busPath);
+      reportListenerError(error, OperationType.GET, busPath);
     }
   );
 
@@ -107,7 +115,7 @@ export function joinBusRoom(busNumber) {
       locationListeners.forEach((fn) => fn(payload));
     },
     (error) => {
-      handleFirestoreError(error, OperationType.GET, locPath);
+      reportListenerError(error, OperationType.GET, locPath);
     }
   );
 }
@@ -146,7 +154,7 @@ export function subscribeExtraTimeUpdates(requestIds = []) {
         requestListeners.forEach((fn) => fn({ type: 'updated', record }));
       },
       (error) => {
-        handleFirestoreError(error, OperationType.GET, path);
+        reportListenerError(error, OperationType.GET, path);
       }
     );
     requestListenersById.set(reqId, unsub);
@@ -203,7 +211,7 @@ export function joinStaffRoom() {
           leaveProtectedRooms();
           return;
         }
-        handleFirestoreError(error, OperationType.LIST, 'extraTimeRequests');
+        reportListenerError(error, OperationType.LIST, 'extraTimeRequests');
       }
     )
   );
@@ -245,7 +253,7 @@ export function joinStaffRoom() {
           leaveProtectedRooms();
           return;
         }
-        handleFirestoreError(error, OperationType.LIST, 'emergencyReports');
+        reportListenerError(error, OperationType.LIST, 'emergencyReports');
       }
     )
   );
@@ -270,7 +278,7 @@ export function joinStaffRoom() {
           leaveProtectedRooms();
           return;
         }
-        handleFirestoreError(error, OperationType.LIST, 'govtTicketFeed');
+        reportListenerError(error, OperationType.LIST, 'govtTicketFeed');
       }
     )
   );
@@ -295,7 +303,7 @@ export function joinStaffRoom() {
           leaveProtectedRooms();
           return;
         }
-        handleFirestoreError(error, OperationType.LIST, 'privateBookings');
+        reportListenerError(error, OperationType.LIST, 'privateBookings');
       }
     )
   );
@@ -328,7 +336,7 @@ export function joinStaffRoom() {
           leaveProtectedRooms();
           return;
         }
-        handleFirestoreError(error, OperationType.LIST, 'ticketBookings');
+        reportListenerError(error, OperationType.LIST, 'ticketBookings');
       }
     )
   );
@@ -421,7 +429,7 @@ export function joinAdminRoom() {
           leaveProtectedRooms();
           return;
         }
-        handleFirestoreError(error, OperationType.LIST, 'contactMessages');
+        reportListenerError(error, OperationType.LIST, 'contactMessages');
       }
     )
   );
@@ -452,7 +460,7 @@ export function joinAdminRoom() {
           leaveProtectedRooms();
           return;
         }
-        handleFirestoreError(error, OperationType.LIST, 'activities');
+        reportListenerError(error, OperationType.LIST, 'activities');
       }
     )
   );
@@ -483,7 +491,7 @@ export function joinAdminRoom() {
           leaveProtectedRooms();
           return;
         }
-        handleFirestoreError(error, OperationType.LIST, 'ticketBookings');
+        reportListenerError(error, OperationType.LIST, 'ticketBookings');
       }
     )
   );
@@ -509,7 +517,7 @@ export function joinAdminRoom() {
           leaveProtectedRooms();
           return;
         }
-        handleFirestoreError(error, OperationType.LIST, 'admins');
+        reportListenerError(error, OperationType.LIST, 'admins');
       }
     )
   );
@@ -535,7 +543,7 @@ export function joinAdminRoom() {
           leaveProtectedRooms();
           return;
         }
-        handleFirestoreError(error, OperationType.LIST, 'drivers');
+        reportListenerError(error, OperationType.LIST, 'drivers');
       }
     )
   );
@@ -561,7 +569,7 @@ export function joinAdminRoom() {
           leaveProtectedRooms();
           return;
         }
-        handleFirestoreError(error, OperationType.LIST, 'conductors');
+        reportListenerError(error, OperationType.LIST, 'conductors');
       }
     )
   );
@@ -591,7 +599,7 @@ export function joinAdminRoom() {
           leaveProtectedRooms();
           return;
         }
-        handleFirestoreError(error, OperationType.LIST, 'buses');
+        reportListenerError(error, OperationType.LIST, 'buses');
       }
     )
   );
@@ -621,7 +629,7 @@ export function joinAdminRoom() {
           leaveProtectedRooms();
           return;
         }
-        handleFirestoreError(error, OperationType.LIST, 'routes');
+        reportListenerError(error, OperationType.LIST, 'routes');
       }
     )
   );
@@ -647,7 +655,7 @@ export function joinAdminRoom() {
           leaveProtectedRooms();
           return;
         }
-        handleFirestoreError(error, OperationType.LIST, 'locations');
+        reportListenerError(error, OperationType.LIST, 'locations');
       }
     )
   );

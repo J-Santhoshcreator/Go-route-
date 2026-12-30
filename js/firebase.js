@@ -30,7 +30,7 @@ export const db = isBrowser
   ? initializeFirestore(
       app,
       {
-        experimentalForceLongPolling: true,
+        experimentalAutoDetectLongPolling: true,
         experimentalLongPollingOptions: { timeoutSeconds: 25 },
       },
       firebaseConfig.firestoreDatabaseId || undefined
@@ -176,9 +176,65 @@ export function isCurrentUrlEmailOtpLink() {
   return isSignInWithEmailLink(auth, window.location.href);
 }
 
-export async function completeEmailOtpSignIn(email) {
+function buildSignInLinkFromInput(rawInput) {
+  const trimmed = String(rawInput || '').trim();
+  if (!trimmed) return window.location.href;
+
+  // Case 1: Full URL pasted from email inbox
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        throw new Error('Invalid protocol');
+      }
+      // Firebase wraps links via firebaseapp.com or directly on the app URL.
+      // Pass through verbatim if Firebase recognizes it; otherwise unwrap `link` or `continueUrl` query params.
+      if (isSignInWithEmailLink(auth, trimmed)) {
+        return trimmed;
+      }
+      const nestedLink = parsed.searchParams.get('link') || parsed.searchParams.get('continueUrl');
+      if (nestedLink && isSignInWithEmailLink(auth, nestedLink)) {
+        return nestedLink;
+      }
+      const codeParam = parsed.searchParams.get('oobCode');
+      if (codeParam) {
+        const base = `${window.location.origin}${window.location.pathname}`;
+        return `${base}?mode=signIn&oobCode=${encodeURIComponent(codeParam)}&apiKey=${encodeURIComponent(firebaseConfig.apiKey || '')}`;
+      }
+    } catch {
+      const err = new Error('Please paste a valid verification link or code from your email.');
+      err.code = 'auth/invalid-action-code';
+      throw err;
+    }
+    const err = new Error('That link does not look like a valid sign-in verification link.');
+    err.code = 'auth/invalid-action-code';
+    throw err;
+  }
+
+  // Case 2: User pasted `oobCode=...` snippet or just the raw oobCode string
+  let code = trimmed;
+  const match = trimmed.match(/oobCode=([^&\s#]+)/i);
+  if (match && match[1]) {
+    try {
+      code = decodeURIComponent(match[1]);
+    } catch {
+      code = match[1];
+    }
+  }
+  code = code.trim();
+  if (!/^[a-zA-Z0-9_-]{12,200}$/.test(code)) {
+    const err = new Error('Please paste the full sign-in link or the verification code from your email.');
+    err.code = 'auth/invalid-action-code';
+    throw err;
+  }
+  const base = `${window.location.origin}${window.location.pathname}`;
+  return `${base}?mode=signIn&oobCode=${encodeURIComponent(code)}&apiKey=${encodeURIComponent(firebaseConfig.apiKey || '')}`;
+}
+
+export async function completeEmailOtpSignIn(email, rawLinkOrCode = '') {
   const cleanEmail = String(email || '').trim().toLowerCase();
-  const cred = await signInWithEmailLink(auth, cleanEmail, window.location.href);
+  const signInUrl = buildSignInLinkFromInput(rawLinkOrCode);
+  const cred = await signInWithEmailLink(auth, cleanEmail, signInUrl);
   clearPendingEmailLinkMeta();
   return cred.user;
 }
@@ -230,10 +286,16 @@ export function subscribeAuthState(callback) {
   return onAuthStateChanged(auth, callback);
 }
 
-function isOfflineOrUnavailableError(error) {
+export function isOfflineOrUnavailableError(error) {
   const code = error && typeof error === 'object' ? error.code : '';
   const msg = error instanceof Error ? error.message.toLowerCase() : String(error || '').toLowerCase();
-  return code === 'unavailable' || msg.includes('the client is offline') || msg.includes('could not reach cloud firestore');
+  return (
+    code === 'unavailable' ||
+    msg.includes('the client is offline') ||
+    msg.includes('could not reach cloud firestore') ||
+    msg.includes('failed to fetch') ||
+    msg.includes('network error')
+  );
 }
 
 async function testConnection() {

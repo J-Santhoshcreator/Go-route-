@@ -6,6 +6,7 @@
  * Strictly sign-in only (no disclaimers, no password-setup or self-registration on login form).
  */
 import {
+  completeAuthFromEmailOtpLink,
   requestAuthEmailOtpLink,
   signInAdminWithApple,
   signInAdminWithEmailPassword,
@@ -17,7 +18,7 @@ import {
 } from '../api.js';
 import { auth, sendCurrentUserPasswordReset, signOutFirebase } from '../firebase.js';
 import { icons } from '../icons.js';
-import { renderBrand, setButtonLoading, showToast, triggerButtonShake } from '../ui.js';
+import { renderBrand, setButtonLoading, setButtonSuccess, showToast, triggerButtonShake } from '../ui.js';
 import { escapeHtml, normalizeBusNumber } from '../utils.js';
 
 const ROLES = [
@@ -68,15 +69,33 @@ export function renderUnifiedLoginCard({
     const currentEmail = auth.currentUser?.email || '';
 
     const otpSectionHtml = otpSentToEmail
-      ? `<div class="otp-sent-box mt-4 stack-sm" role="status">
+      ? `<div class="otp-sent-box mt-4 stack-md" role="status">
           <div class="row-wrap" style="align-items:center;">
             ${icons.mail(18)}
-            <strong>Email OTP link sent to ${escapeHtml(otpSentToEmail)}</strong>
+            <strong>Verification email sent to ${escapeHtml(otpSentToEmail)}</strong>
           </div>
           <p class="text-xs" style="margin:0; opacity:0.9;">
-            Open the verification link in your inbox on this browser to finish signing in.
+            Open the link in your email on this browser, <strong>or</strong> copy the sign-in link (or its verification code) and enter it below to sign in right here.
           </p>
-          <div class="row-wrap mt-2">
+          <form id="otp-verify-form" class="stack-sm" novalidate>
+            <div class="form-field">
+              <label for="otp-code-input" class="form-label text-xs">Verification Code or Sign-In Link</label>
+              <input
+                id="otp-code-input"
+                name="otpCode"
+                type="text"
+                class="input mono"
+                placeholder="Paste link or verification code from email"
+                autocomplete="one-time-code"
+                required
+              />
+            </div>
+            <button type="submit" id="verify-otp-btn" class="btn btn--navy btn--lg btn--block btn--load-check">
+              ${icons.shield(16)}
+              <span>Verify &amp; Sign In</span>
+            </button>
+          </form>
+          <div class="row-wrap">
             <button type="button" id="otp-resend-btn" class="btn btn--secondary btn--sm">Resend Email OTP</button>
             <button type="button" id="otp-change-email-btn" class="btn btn--ghost btn--sm">Change Email</button>
           </div>
@@ -510,6 +529,50 @@ export function renderUnifiedLoginCard({
       otpForm?.addEventListener('submit', (e) => {
         e.preventDefault();
         sendOtpLink(otpEmailInput?.value, otpSendBtn);
+      });
+
+      const otpVerifyForm = contentHost.querySelector('#otp-verify-form');
+      const otpCodeInput = contentHost.querySelector('#otp-code-input');
+      const otpVerifyBtn = contentHost.querySelector('#verify-otp-btn');
+      otpVerifyForm?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        errorMsg = '';
+        unauthorizedEmail = '';
+        const codeOrUrl = otpCodeInput?.value.trim() || '';
+        if (!codeOrUrl) {
+          errorMsg = 'Paste the sign-in link or verification code from your email.';
+          shakeTargetId = 'verify-otp-btn';
+          render();
+          contentHost.querySelector('#otp-code-input')?.focus();
+          return;
+        }
+        setButtonLoading(otpVerifyBtn, true, 'Verifying...');
+        try {
+          const res = await completeAuthFromEmailOtpLink(otpSentToEmail || emailDraft, activeRole, codeOrUrl);
+          setButtonSuccess(otpVerifyBtn, 'Verified');
+          showToast({
+            title: res.role === 'admin' ? 'Admin signed in' : `Welcome, ${res.session.name}`,
+            message: 'Email verification succeeded.',
+            type: 'success',
+          });
+          await new Promise((resolve) => window.setTimeout(resolve, 650));
+          if (res.role === 'admin') {
+            navigate('#/admin');
+          } else {
+            navigate('#/staff');
+          }
+        } catch (err) {
+          if (
+            err?.code === 'UNAUTHORIZED_ADMIN' ||
+            err?.code === 'UNAUTHORIZED_STAFF' ||
+            err?.code === 'INACTIVE_STAFF'
+          ) {
+            unauthorizedEmail = err.email || '';
+          }
+          errorMsg = err?.message || 'Unable to verify that code or link.';
+          shakeTargetId = 'verify-otp-btn';
+          render();
+        }
       });
 
       otpResendBtn?.addEventListener('click', () => {

@@ -129,7 +129,47 @@ function isOwnedByCurrentDevice(req, deviceId, trackedIds) {
   return trackedIds.includes(req.requestId);
 }
 
+let lastLiquidNav = { mode: '', idx: -1 };
+let liquidNavListenerReady = false;
+
+function ensureLiquidNavClickGlide() {
+  if (liquidNavListenerReady || typeof document === 'undefined') return;
+  liquidNavListenerReady = true;
+  document.addEventListener('click', (ev) => {
+    const item = ev.target?.closest?.('.p-bnav__item[data-nav-idx]');
+    if (!item) return;
+    const nav = item.closest('.p-bnav');
+    if (!nav) return;
+    const idx = Number(item.dataset.navIdx);
+    const mode = nav.dataset.navMode || '';
+    if (!Number.isFinite(idx)) return;
+    const currentIdx = Number(nav.style.getPropertyValue('--active-idx'));
+    if (Number.isFinite(currentIdx)) {
+      lastLiquidNav = { mode, idx: currentIdx };
+    }
+    nav.style.setProperty('--active-idx', String(idx));
+    nav.querySelectorAll('.p-bnav__item').forEach((el) => {
+      el.classList.toggle('is-active', el === item);
+    });
+  });
+}
+
+function scheduleLiquidNavSettle(mode, targetIdx) {
+  if (typeof window === 'undefined') return;
+  window.requestAnimationFrame(() => {
+    window.requestAnimationFrame(() => {
+      const nav = document.querySelector(`.p-bnav[data-nav-mode="${mode}"]`);
+      if (nav) {
+        nav.style.setProperty('--active-idx', String(targetIdx));
+      }
+      lastLiquidNav = { mode, idx: targetIdx };
+    });
+  });
+}
+
 function renderPassengerLayout({ activeTab = '', busNumber = '', showBottomNav = false, contentHtml = '' }) {
+  ensureLiquidNavClickGlide();
+
   const deviceId = getOrCreateDeviceId();
   const trackedIds = getTrackedRequestIds();
   const s = getState();
@@ -142,6 +182,32 @@ function renderPassengerLayout({ activeTab = '', busNumber = '', showBottomNav =
 
   const encodedBus = busNumber ? encodeURIComponent(normalizeBusNumber(busNumber)) : '';
   const isLocationActive = ['location', 'route', 'map'].includes(activeTab);
+
+  const busNavMode = showBottomNav && encodedBus ? 'bus' : '';
+  const navItems =
+    busNavMode === 'bus'
+      ? [
+          { key: 'home', label: 'Overview', href: `#/bus/${encodedBus}`, icon: icons.home(19), active: activeTab === 'home' },
+          { key: 'location', label: 'Location', href: `#/bus/${encodedBus}/location`, icon: icons.mapPin(19), active: isLocationActive },
+          { key: 'extra-time', label: 'Extra Time', href: `#/bus/${encodedBus}/extra-time`, icon: icons.clock(19), active: activeTab === 'extra-time' },
+          { key: 'requests', label: 'Status', href: `#/bus/${encodedBus}/requests`, icon: icons.bell(19), active: activeTab === 'requests', badge: updatedCount },
+          { key: 'emergency', label: 'Emergency', href: `#/bus/${encodedBus}/emergency`, icon: icons.alert(19), active: activeTab === 'emergency' },
+        ]
+      : [];
+
+  const activeIdx = Math.max(
+    0,
+    navItems.findIndex((item) => item.active)
+  );
+  const hasMatch = navItems.some((item) => item.active);
+  const startIdx =
+    busNavMode && lastLiquidNav.mode === busNavMode && lastLiquidNav.idx >= 0 && lastLiquidNav.idx < navItems.length
+      ? lastLiquidNav.idx
+      : activeIdx;
+
+  if (busNavMode && hasMatch) {
+    scheduleLiquidNavSettle(busNavMode, activeIdx);
+  }
 
   return `
     <div class="p-shell">
@@ -157,44 +223,35 @@ function renderPassengerLayout({ activeTab = '', busNumber = '', showBottomNav =
         </div>
       </header>
 
-      <main id="app-main" class="p-main ${showBottomNav ? '' : 'p-main--no-bnav'}">
+      <main id="app-main" class="p-main ${busNavMode ? '' : 'p-main--no-bnav'}">
         ${contentHtml}
       </main>
 
-      <footer class="p-footer ${showBottomNav ? 'p-footer--with-bnav' : ''}">
-        <div class="p-footer__inner">
-          <span>Go Route · Smart Bus Tracking &amp; Passenger Assistance</span>
-          <div class="p-footer__links">
-            <a href="#/contact">Contact</a>
-            <a href="#/privacy">Privacy Policy</a>
-          </div>
+      <footer class="p-footer ${busNavMode ? 'p-footer--with-bnav' : ''}">
+        <div class="p-footer__inner p-footer__inner--credit">
+          <span class="p-footer__credit">Developed by <strong class="p-footer__developer">Santhosh J</strong></span>
         </div>
       </footer>
 
       ${
-        showBottomNav && encodedBus
-          ? `<nav class="p-bnav" aria-label="Bus quick navigation">
-              <a class="p-bnav__item ${activeTab === 'home' ? 'is-active' : ''}" href="#/bus/${encodedBus}">
-                ${icons.home(19)}
-                <span class="p-bnav__label">Overview</span>
-              </a>
-              <a class="p-bnav__item ${isLocationActive ? 'is-active' : ''}" href="#/bus/${encodedBus}/location">
-                ${icons.mapPin(19)}
-                <span class="p-bnav__label">Location</span>
-              </a>
-              <a class="p-bnav__item ${activeTab === 'extra-time' ? 'is-active' : ''}" href="#/bus/${encodedBus}/extra-time">
-                ${icons.clock(19)}
-                <span class="p-bnav__label">Extra Time</span>
-              </a>
-              <a class="p-bnav__item ${activeTab === 'requests' ? 'is-active' : ''}" href="#/bus/${encodedBus}/requests">
-                ${icons.bell(19)}
-                <span class="p-bnav__label">Status</span>
-                ${updatedCount > 0 ? `<span class="p-bnav__badge">${updatedCount}</span>` : ''}
-              </a>
-              <a class="p-bnav__item ${activeTab === 'emergency' ? 'is-active' : ''}" href="#/bus/${encodedBus}/emergency">
-                ${icons.alert(19)}
-                <span class="p-bnav__label">Emergency</span>
-              </a>
+        busNavMode
+          ? `<nav
+              class="p-bnav ${hasMatch ? '' : 'is-no-active'}"
+              data-nav-mode="${busNavMode}"
+              style="--tab-count: ${navItems.length}; --active-idx: ${startIdx};"
+              aria-label="Bus quick navigation"
+            >
+              <span class="p-bnav__indicator" aria-hidden="true"></span>
+              ${navItems
+                .map(
+                  (item, idx) => `
+                <a class="p-bnav__item ${item.active ? 'is-active' : ''}" data-nav-idx="${idx}" href="${item.href}" ${item.active ? 'aria-current="page"' : ''}>
+                  <span class="p-bnav__icon">${item.icon}</span>
+                  <span class="p-bnav__label">${escapeHtml(item.label)}</span>
+                  ${item.badge > 0 ? `<span class="p-bnav__badge">${item.badge}</span>` : ''}
+                </a>`
+                )
+                .join('')}
             </nav>`
           : ''
       }

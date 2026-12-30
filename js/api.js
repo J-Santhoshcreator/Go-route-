@@ -13,6 +13,7 @@ import {
   emailToKey,
   handleFirestoreError,
   isBootstrappedAdminEmail,
+  isOfflineOrUnavailableError,
   phoneToKey,
   sendCurrentUserPasswordReset,
   sendEmailOtpSignInLink,
@@ -996,14 +997,14 @@ export async function requestAuthEmailOtpLink(email, role = 'staff') {
   }
 }
 
-export async function completeAuthFromEmailOtpLink(email, preferredRole = 'staff') {
+export async function completeAuthFromEmailOtpLink(email, preferredRole = 'staff', rawLinkOrCode = '') {
   const cleanEmail = normalizeEmail(email);
   if (!cleanEmail || !isValidEmail(cleanEmail)) {
     throw new Error('Please enter the email address you used to request the OTP link.');
   }
   let user;
   try {
-    user = await completeEmailOtpSignIn(cleanEmail);
+    user = await completeEmailOtpSignIn(cleanEmail, rawLinkOrCode);
   } catch (err) {
     throw mapFirebaseAuthError(err);
   }
@@ -1198,20 +1199,42 @@ export async function requestStaffPasswordResetEmail() {
 }
 
 /* ---------- 2. Hydration (Public / Staff / Admin) ---------- */
+function isBrowserOffline() {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
+async function runWithOfflineRetry(fn) {
+  try {
+    return await fn();
+  } catch (error) {
+    if (!isOfflineOrUnavailableError(error) || isBrowserOffline()) {
+      throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    if (isBrowserOffline()) {
+      throw error;
+    }
+    return fn();
+  }
+}
+
 export async function hydratePublicState() {
   if (APP_CONFIG.MODE !== 'firebase') return getState();
+  if (isBrowserOffline()) return getState();
 
   try {
-    const [busesSnap, routesSnap] = await Promise.all([
-      getDocs(query(collection(db, 'buses'), where('active', '==', true))),
-      getDocs(query(collection(db, 'routes'), where('distanceKm', '>=', 0))),
-    ]);
+    const [busesSnap, routesSnap] = await runWithOfflineRetry(() =>
+      Promise.all([
+        getDocs(query(collection(db, 'buses'), where('active', '==', true))),
+        getDocs(query(collection(db, 'routes'), where('distanceKm', '>=', 0))),
+      ])
+    );
 
     const routes = routesSnap.docs.map(snapToObj);
     const busesRaw = busesSnap.docs.map(snapToObj);
 
-    const locSnaps = await Promise.all(
-      busesRaw.map((b) => getDoc(doc(db, 'locations', normalizeBusNumber(b.busNumber))))
+    const locSnaps = await runWithOfflineRetry(() =>
+      Promise.all(busesRaw.map((b) => getDoc(doc(db, 'locations', normalizeBusNumber(b.busNumber)))))
     );
     const locations = locSnaps.filter((s) => s.exists()).map(snapToObj);
 
@@ -1243,6 +1266,10 @@ export async function hydratePublicState() {
       });
     }
   } catch (error) {
+    if (isOfflineOrUnavailableError(error)) {
+      console.warn('Firestore offline during public hydration; using cached state.');
+      return getState();
+    }
     handleFirestoreError(error, OperationType.LIST, 'buses');
   }
   return getState();
@@ -1250,21 +1277,23 @@ export async function hydratePublicState() {
 
 export async function hydrateStaffInbox() {
   if (APP_CONFIG.MODE !== 'firebase') return getState();
-  if (!auth.currentUser) return getState();
+  if (!auth.currentUser || isBrowserOffline()) return getState();
 
   try {
     const [busesSnap, routesSnap, locsSnap, etSnap, emgSnap, tktSnap, bkgSnap, tbSnap, actSnap] =
-      await Promise.all([
-        getDocs(collection(db, 'buses')),
-        getDocs(collection(db, 'routes')),
-        getDocs(collection(db, 'locations')),
+      await runWithOfflineRetry(() =>
+        Promise.all([
+          getDocs(collection(db, 'buses')),
+          getDocs(collection(db, 'routes')),
+          getDocs(collection(db, 'locations')),
         getDocs(query(collection(db, 'extraTimeRequests'), orderBy('submittedAt', 'desc'), limit(100))),
         getDocs(query(collection(db, 'emergencyReports'), orderBy('submittedAt', 'desc'), limit(100))),
         getDocs(query(collection(db, 'govtTicketFeed'), orderBy('issuedAt', 'desc'), limit(100))),
         getDocs(query(collection(db, 'privateBookings'), orderBy('addedAt', 'desc'), limit(100))),
-        getDocs(query(collection(db, 'ticketBookings'), orderBy('bookedAt', 'desc'), limit(100))),
-        getDocs(query(collection(db, 'activities'), orderBy('time', 'desc'), limit(50))),
-      ]);
+          getDocs(query(collection(db, 'ticketBookings'), orderBy('bookedAt', 'desc'), limit(100))),
+          getDocs(query(collection(db, 'activities'), orderBy('time', 'desc'), limit(50))),
+        ])
+      );
 
     const routes = routesSnap.docs.map(snapToObj);
     const locations = locsSnap.docs.map(snapToObj);
@@ -1351,6 +1380,10 @@ export async function hydrateStaffInbox() {
       return draft;
     });
   } catch (error) {
+    if (isOfflineOrUnavailableError(error)) {
+      console.warn('Firestore offline during staff inbox hydration; will retry when online.');
+      return getState();
+    }
     handleFirestoreError(error, OperationType.LIST, 'staffInbox');
   }
   return getState();
@@ -1358,7 +1391,7 @@ export async function hydrateStaffInbox() {
 
 export async function hydrateAdminState() {
   if (APP_CONFIG.MODE !== 'firebase') return getState();
-  if (!auth.currentUser) return getState();
+  if (!auth.currentUser || isBrowserOffline()) return getState();
 
   try {
     const [
@@ -1375,21 +1408,23 @@ export async function hydrateAdminState() {
       emgSnap,
       locRecsSnap,
       tbSnap,
-    ] = await Promise.all([
-      getDocs(collection(db, 'admins')),
-      getDocs(collection(db, 'buses')),
-      getDocs(collection(db, 'drivers')),
-      getDocs(collection(db, 'conductors')),
-      getDocs(collection(db, 'routes')),
-      getDocs(collection(db, 'locations')),
-      getDocs(collection(db, 'assignments')),
-      getDocs(query(collection(db, 'activities'), orderBy('time', 'desc'), limit(50))),
-      getDocs(query(collection(db, 'contactMessages'), orderBy('submittedAt', 'desc'), limit(100))),
-      getDocs(query(collection(db, 'extraTimeRequests'), orderBy('submittedAt', 'desc'), limit(100))),
-      getDocs(query(collection(db, 'emergencyReports'), orderBy('submittedAt', 'desc'), limit(100))),
-      getDocs(query(collection(db, 'locationRecords'), orderBy('recordedAt', 'desc'), limit(50))),
-      getDocs(query(collection(db, 'ticketBookings'), orderBy('bookedAt', 'desc'), limit(100))),
-    ]);
+    ] = await runWithOfflineRetry(() =>
+      Promise.all([
+        getDocs(collection(db, 'admins')),
+        getDocs(collection(db, 'buses')),
+        getDocs(collection(db, 'drivers')),
+        getDocs(collection(db, 'conductors')),
+        getDocs(collection(db, 'routes')),
+        getDocs(collection(db, 'locations')),
+        getDocs(collection(db, 'assignments')),
+        getDocs(query(collection(db, 'activities'), orderBy('time', 'desc'), limit(50))),
+        getDocs(query(collection(db, 'contactMessages'), orderBy('submittedAt', 'desc'), limit(100))),
+        getDocs(query(collection(db, 'extraTimeRequests'), orderBy('submittedAt', 'desc'), limit(100))),
+        getDocs(query(collection(db, 'emergencyReports'), orderBy('submittedAt', 'desc'), limit(100))),
+        getDocs(query(collection(db, 'locationRecords'), orderBy('recordedAt', 'desc'), limit(50))),
+        getDocs(query(collection(db, 'ticketBookings'), orderBy('bookedAt', 'desc'), limit(100))),
+      ])
+    );
 
     const routes = routesSnap.docs.map(snapToObj);
     const locations = locsSnap.docs.map(snapToObj);
@@ -1415,6 +1450,10 @@ export async function hydrateAdminState() {
       return draft;
     });
   } catch (error) {
+    if (isOfflineOrUnavailableError(error)) {
+      console.warn('Firestore offline during admin state hydration; will retry when online.');
+      return getState();
+    }
     handleFirestoreError(error, OperationType.LIST, 'adminState');
   }
   return getState();
