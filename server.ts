@@ -8,7 +8,7 @@ import { GoogleGenAI } from '@google/genai';
 import { Resend } from 'resend';
 import { createServer as createViteServer } from 'vite';
 
-dotenv.config({ override: true });
+dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -72,9 +72,17 @@ function pruneExpiredOrders() {
   }
 }
 
+function cleanEnvSecret(raw: unknown): string {
+  return String(raw || '')
+    .trim()
+    .replace(/^['"`]+|['"`]+$/g, '')
+    .replace(/[\r\n\t]+/g, '')
+    .trim();
+}
+
 function resolveRazorpayKeys(): { keyId: string; keySecret: string } {
-  const rawId = String(process.env.RAZORPAY_KEY_ID || '').trim();
-  const rawSecret = String(process.env.RAZORPAY_KEY_SECRET || '').trim();
+  const rawId = cleanEnvSecret(process.env.RAZORPAY_KEY_ID);
+  const rawSecret = cleanEnvSecret(process.env.RAZORPAY_KEY_SECRET);
   if (!rawId || !rawSecret) {
     return { keyId: rawId, keySecret: rawSecret };
   }
@@ -86,18 +94,35 @@ function resolveRazorpayKeys(): { keyId: string; keySecret: string } {
   return { keyId: rawId, keySecret: rawSecret };
 }
 
+function isValidRazorpayKeyIdFormat(keyId: string): boolean {
+  return /^rzp_(test|live)_[a-zA-Z0-9]+$/i.test(keyId);
+}
+
 function getRazorpayConfigSummary() {
   const { keyId, keySecret } = resolveRazorpayKeys();
-  const enabled = Boolean(keyId && keySecret);
-  const mode = keyId.startsWith('rzp_live_') ? 'live' : keyId ? 'test' : null;
+  const hasBoth = Boolean(keyId && keySecret);
+  const validFormat = hasBoth && isValidRazorpayKeyIdFormat(keyId) && keyId !== keySecret;
+  const mode = !validFormat
+    ? null
+    : keyId.toLowerCase().startsWith('rzp_live_')
+      ? 'live'
+      : 'test';
+  const issue = !hasBoth
+    ? 'missing_keys'
+    : !isValidRazorpayKeyIdFormat(keyId)
+      ? 'invalid_key_id'
+      : keyId === keySecret
+        ? 'duplicate_key_secret'
+        : null;
 
   return {
     currency: 'INR',
     localhostReady: true,
     razorpay: {
-      enabled,
-      keyId: enabled ? keyId : null,
+      enabled: validFormat,
+      keyId: validFormat ? keyId : null,
       mode,
+      issue,
     },
   };
 }
@@ -617,7 +642,14 @@ async function bootstrap() {
       if (!keyId || !keySecret) {
         res.status(503).json({
           error:
-            'Razorpay keys are not set in .env on localhost (RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET).',
+            'Razorpay keys are not configured on this server (RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET).',
+        });
+        return;
+      }
+      if (!/^rzp_(test|live)_[a-zA-Z0-9]+$/i.test(keyId) || keyId === keySecret) {
+        res.status(500).json({
+          error:
+            'Invalid Razorpay key configuration on server. Make sure RAZORPAY_KEY_ID starts with rzp_live_ or rzp_test_ and RAZORPAY_KEY_SECRET is its matching secret.',
         });
         return;
       }
@@ -636,6 +668,7 @@ async function bootstrap() {
           amount: orderInput.amountPaise,
           currency: 'INR',
           receipt,
+          payment_capture: 1,
           notes: {
             busNumber: orderInput.busNumber,
             travelDate: orderInput.travelDate,
@@ -651,6 +684,15 @@ async function bootstrap() {
         error?: { description?: string };
       };
       if (!upstream.ok || !data.id) {
+        const modeLabel = keyId.startsWith('rzp_live_') ? 'Live' : 'Test';
+        const maskedKey = `${keyId.slice(0, 12)}...`;
+        if (upstream.status === 401) {
+          console.error(`[Razorpay] 401 Authentication failed on order creation (${modeLabel} key ${maskedKey})`);
+          res.status(401).json({
+            error: `Razorpay merchant authentication failed in ${modeLabel} mode (${maskedKey}). Update RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in your live server environment to a matching active ${modeLabel} key pair from Razorpay Dashboard -> API Keys (ensure no quotes/spaces and Live KYC is active).`,
+          });
+          return;
+        }
         res.status(upstream.status >= 400 ? upstream.status : 502).json({
           error: data.error?.description || 'Failed to create Razorpay order.',
         });
@@ -721,27 +763,90 @@ async function bootstrap() {
 
       const expected = pendingOrders.get(orderId);
       const authHeader = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
-      const payRes = await fetch(
-        `https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}`,
-        {
-          headers: { Authorization: `Basic ${authHeader}` },
+
+      interface RazorpayPaymentRecord {
+        status?: string;
+        amount?: number;
+        currency?: string;
+        order_id?: string;
+        error_description?: string;
+      }
+
+      let payRes: globalThis.Response | null = null;
+      let payData: RazorpayPaymentRecord = {};
+      const retryDelays = [700, 1200, 1800, 2500];
+
+      for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+        try {
+          payRes = await fetch(
+            `https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}`,
+            {
+              headers: { Authorization: `Basic ${authHeader}` },
+            }
+          );
+          if (payRes.ok) {
+            payData = (await payRes.json()) as RazorpayPaymentRecord;
+            if (payData.status !== 'created') {
+              break;
+            }
+          } else if (payRes.status < 500 && payRes.status !== 429) {
+            break;
+          }
+        } catch (fetchErr) {
+          if (attempt >= retryDelays.length) {
+            throw fetchErr;
+          }
         }
-      );
-      if (!payRes.ok) {
+        if (attempt < retryDelays.length) {
+          await new Promise((resolve) => setTimeout(resolve, retryDelays[attempt]));
+        }
+      }
+
+      if (!payRes || !payRes.ok) {
+        console.error(`[Razorpay] Verify lookup failed for ${paymentId}: HTTP ${payRes?.status || 'network'}`);
         res.status(502).json({ error: 'Unable to confirm payment status with Razorpay. Please try again.' });
         return;
       }
-      const payData = (await payRes.json()) as {
-        status?: string;
-        amount?: number;
-        order_id?: string;
-      };
+
       if (payData.order_id && payData.order_id !== orderId) {
         res.status(400).json({ error: 'Payment does not match the created Razorpay order.' });
         return;
       }
+
+      if (payData.status === 'authorized' && typeof payData.amount === 'number' && payData.amount > 0) {
+        try {
+          const capRes = await fetch(
+            `https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}/capture`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Basic ${authHeader}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                amount: payData.amount,
+                currency: payData.currency || 'INR',
+              }),
+            }
+          );
+          if (capRes.ok) {
+            const capData = (await capRes.json()) as RazorpayPaymentRecord;
+            if (capData.status) payData.status = capData.status;
+          }
+        } catch {
+          // Proceed with authorized status if capture settles asynchronously
+        }
+      }
+
       if (!payData.status || !['captured', 'authorized'].includes(payData.status)) {
-        res.status(400).json({ error: `Razorpay payment status is ${payData.status || 'unknown'}.` });
+        const detail = payData.error_description ? ` (${payData.error_description})` : '';
+        console.error(`[Razorpay] Unexpected status for ${paymentId}: ${payData.status || 'unknown'}${detail}`);
+        res.status(400).json({
+          error:
+            payData.status === 'created'
+              ? 'Payment confirmation is still processing with your bank. Check your bank/UPI app before retrying.'
+              : `Razorpay payment status is ${payData.status || 'unknown'}${detail}.`,
+        });
         return;
       }
       if (expected && typeof payData.amount === 'number' && payData.amount < expected.amountPaise) {
@@ -1682,7 +1787,11 @@ async function bootstrap() {
   });
 
   if (IS_PROD) {
-    app.use(express.static(path.resolve(__dirname, 'dist')));
+    const distDir = path.resolve(__dirname, 'dist');
+    app.get(['/staff', '/staff/'], (_req: Request, res: Response) => {
+      res.sendFile(path.join(distDir, 'staff.html'));
+    });
+    app.use(express.static(distDir));
   } else {
     const allowedDevHtmlPaths = new Set(['/', '/index.html', '/staff', '/staff/', '/staff.html']);
     app.use((req: Request, res: Response, next) => {

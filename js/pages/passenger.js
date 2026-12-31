@@ -3919,8 +3919,12 @@ export async function renderBookTicketPage(root, initialBusNumber = '', _navigat
                           <div class="razorpay-status-box__sub">
                             ${
                               paymentConfig?.razorpay?.enabled
-                                ? `Connected in ${paymentConfig.razorpay.mode === 'live' ? 'Live' : 'Test'} Mode on localhost`
-                                : 'Add RAZORPAY_KEY_ID &amp; RAZORPAY_KEY_SECRET in .env to enable checkout'
+                                ? `Connected in ${paymentConfig.razorpay.mode === 'live' ? 'Live' : 'Test'} Mode`
+                                : paymentConfig?.razorpay?.issue === 'invalid_key_id'
+                                  ? 'RAZORPAY_KEY_ID must start with rzp_live_ or rzp_test_ in Secrets'
+                                  : paymentConfig?.razorpay?.issue === 'duplicate_key_secret'
+                                    ? 'RAZORPAY_KEY_ID &amp; RAZORPAY_KEY_SECRET cannot be identical'
+                                    : 'Add RAZORPAY_KEY_ID &amp; RAZORPAY_KEY_SECRET in Secrets or .env to enable checkout'
                             }
                           </div>
                         </div>
@@ -4221,8 +4225,8 @@ export async function renderBookTicketPage(root, initialBusNumber = '', _navigat
         errEl.hidden = false;
         return;
       }
-      if (passengerPhone.replace(/\D/g, '').length < 6) {
-        errEl.textContent = 'Enter a valid mobile number.';
+      if (passengerPhone.replace(/\D/g, '').length < 10) {
+        errEl.textContent = 'Enter a valid 10-digit mobile number for Razorpay verification.';
         errEl.hidden = false;
         return;
       }
@@ -4374,11 +4378,34 @@ export async function renderBookTicketPage(root, initialBusNumber = '', _navigat
           }
           syncSeatDomOnly();
         } else {
-          const failMsg = err?.message || 'Unable to complete payment right now.';
+          let failMsg = err?.message || 'Unable to complete payment right now.';
+          if (paymentReceipt?.paymentId) {
+            const refunded = await refundVerifiedPayment(paymentReceipt);
+            const refundNote = refunded
+              ? ` Payment ${paymentReceipt.paymentId} was automatically refunded.`
+              : ` Please contact support with Payment ID ${paymentReceipt.paymentId} for a refund.`;
+            failMsg = `Booking could not be saved after payment.${refundNote}`;
+            if (passengerEmail) {
+              sendBookingCancellationEmail({
+                bookingId: paymentReceipt.orderId || paymentReceipt.paymentId,
+                passengerName,
+                passengerEmail,
+                busNumber: selectedBusNumber,
+                travelDate,
+                boardingStop,
+                dropStop,
+                seatNumbers: selectedSeats,
+                totalFare: amountInr,
+                paymentId: paymentReceipt.paymentId,
+                refundStatus: refunded ? 'Refunded' : 'Pending',
+                reason: 'booking_failed',
+              }).catch(() => {});
+            }
+          }
           errEl.textContent = failMsg;
           errEl.hidden = false;
           showPaymentBusCrash(
-            'Payment Failed',
+            paymentReceipt?.paymentId ? 'Booking Failed — Refund Triggered' : 'Payment Failed',
             failMsg,
             'Try Again'
           );

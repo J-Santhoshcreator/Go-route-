@@ -78,10 +78,41 @@ export async function refundVerifiedPayment(payment) {
   }
 }
 
+function formatRazorpayPrefillContact(rawPhone) {
+  const raw = String(rawPhone || '').trim();
+  const digits = raw.replace(/\D/g, '');
+  if (!digits) return '';
+  if (raw.startsWith('+') && digits.length >= 10 && digits.length <= 15) {
+    return `+${digits}`;
+  }
+  if (digits.length === 10) {
+    return `+91${digits}`;
+  }
+  if (digits.length > 10 && digits.length <= 15) {
+    return `+${digits}`;
+  }
+  return digits;
+}
+
 export async function processRazorpayPayment(orderPayload, config, { onStatus } = {}) {
-  if (!config?.razorpay?.enabled) {
+  let activeConfig = config;
+  if (!activeConfig?.razorpay?.enabled) {
+    activeConfig = await fetchPaymentGatewayConfig();
+  }
+  if (!activeConfig?.razorpay?.enabled) {
+    const issue = activeConfig?.razorpay?.issue;
+    if (issue === 'invalid_key_id') {
+      throw new Error(
+        'RAZORPAY_KEY_ID is invalid: it must include the full rzp_live_ or rzp_test_ prefix at the start (not just the ID characters). Update it in Secrets and redeploy.'
+      );
+    }
+    if (issue === 'duplicate_key_secret') {
+      throw new Error(
+        'RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET cannot be the same value. Paste your Key ID and Key Secret separately in Secrets.'
+      );
+    }
     throw new Error(
-      'Razorpay is not connected yet. Add RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET to your .env file in the project root and restart the localhost server.'
+      'Razorpay is not configured on the server yet. Add RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Settings > Secrets (or .env) and restart.'
     );
   }
 
@@ -93,8 +124,22 @@ export async function processRazorpayPayment(orderPayload, config, { onStatus } 
 
   await loadRazorpayCheckoutScript();
 
+  const prefill = {
+    name: String(orderPayload.passengerName || '').trim(),
+  };
+  const cleanEmail = String(orderPayload.passengerEmail || '').trim();
+  if (cleanEmail) {
+    prefill.email = cleanEmail;
+  }
+  const cleanContact = formatRazorpayPrefillContact(orderPayload.passengerPhone);
+  if (cleanContact) {
+    prefill.contact = cleanContact;
+  }
+
   return new Promise((resolve, reject) => {
     let settled = false;
+    let lastFailure = null;
+
     const rzp = new window.Razorpay({
       key: order.keyId,
       amount: order.amountPaise,
@@ -102,18 +147,22 @@ export async function processRazorpayPayment(orderPayload, config, { onStatus } 
       name: 'Go Route',
       description: `${orderPayload.busNumber} · Seat(s) ${orderPayload.seatNumbers.join(', ')}`,
       order_id: order.orderId,
-      prefill: {
-        name: orderPayload.passengerName,
-        email: orderPayload.passengerEmail || '',
-        contact: orderPayload.passengerPhone,
+      prefill,
+      retry: {
+        enabled: true,
+        max_count: 3,
       },
       theme: { color: '#17365D' },
       modal: {
+        confirm_close: true,
         ondismiss: () => {
           if (!settled) {
             settled = true;
             onStatus?.('idle', '');
-            reject(new Error('Razorpay payment window was closed before completing payment.'));
+            const failMsg = lastFailure?.description
+              ? `${lastFailure.description}${lastFailure.reason ? ` (${lastFailure.reason.replace(/_/g, ' ')})` : ''}`
+              : 'Razorpay payment window was closed before completing payment.';
+            reject(new Error(failMsg));
           }
         },
       },
@@ -134,11 +183,11 @@ export async function processRazorpayPayment(orderPayload, config, { onStatus } 
       },
     });
 
+    // Store failure reason while Razorpay keeps the modal open for user retries;
+    // only reject once the user dismisses/abandons checkout or exhausts retries.
     rzp.on('payment.failed', (resp) => {
-      if (!settled) {
-        settled = true;
-        onStatus?.('idle', '');
-        reject(new Error(resp?.error?.description || 'Razorpay payment failed.'));
+      if (resp?.error) {
+        lastFailure = resp.error;
       }
     });
 
