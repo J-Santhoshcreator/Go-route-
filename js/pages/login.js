@@ -1,12 +1,13 @@
 /**
  * GoRoute Unified Role-Based Login Form
  * Single login interface supporting:
- *  - Passenger: Ticket / Booking Number + Direct Ticket Booking Entry
+ *  - Passenger: Ticket / Booking Number, Search by Bus Number & Bus QR Scanner
  *  - Staff / Admin: Email & Password, Email ID OTP Link, Google
  * Strictly sign-in only (no disclaimers, no password-setup or self-registration on login form).
  */
 import {
   completeAuthFromEmailOtpLink,
+  lookupBus,
   requestAuthEmailOtpLink,
   signInAdminWithEmailPassword,
   signInAdminWithGoogle,
@@ -268,10 +269,10 @@ export function renderUnifiedLoginCard({
             </form>
 
             <div class="row-wrap mt-3">
-              <a href="index.html#/book" class="btn btn--primary btn--sm">
-                ${icons.ticket ? icons.ticket(15) : icons.bus(15)}
-                <span>Book Bus Ticket</span>
-              </a>
+              <button type="button" id="toggle-bus-num-btn" class="btn btn--primary btn--sm">
+                ${icons.search(15)}
+                <span>${showBusFallback ? 'Hide Bus Number Search' : 'Search by Bus Number'}</span>
+              </button>
               ${
                 onOpenQrScanner
                   ? `<button type="button" id="login-scan-qr-btn" class="btn btn--secondary btn--sm">
@@ -280,17 +281,10 @@ export function renderUnifiedLoginCard({
                     </button>`
                   : ''
               }
-              ${
-                onFindByBusNumber
-                  ? `<button type="button" id="toggle-bus-num-btn" class="btn btn--ghost btn--sm">
-                      ${showBusFallback ? 'Hide Bus Number Search' : 'Search by Bus Number'}
-                    </button>`
-                  : ''
-              }
             </div>
 
             ${
-              showBusFallback && onFindByBusNumber
+              showBusFallback
                 ? `<form id="bus-number-fallback-form" class="card card--compact mt-3 stack-sm" novalidate>
                     <label for="fallback-bus-input" class="form-label text-xs">Bus Number</label>
                     <div class="p-lookup-input-row">
@@ -352,7 +346,11 @@ export function renderUnifiedLoginCard({
 
       contentHost.querySelector('#toggle-bus-num-btn')?.addEventListener('click', () => {
         showBusFallback = !showBusFallback;
+        errorMsg = '';
         render();
+        if (showBusFallback) {
+          contentHost.querySelector('#fallback-bus-input')?.focus();
+        }
       });
 
       const busFallbackForm = contentHost.querySelector('#bus-number-fallback-form');
@@ -366,11 +364,17 @@ export function renderUnifiedLoginCard({
           errorMsg = 'Please enter a bus number.';
           shakeTargetId = 'fallback-bus-btn';
           render();
+          contentHost.querySelector('#fallback-bus-input')?.focus();
           return;
         }
         setButtonLoading(btn, true, 'Searching...');
         try {
-          await onFindByBusNumber(val);
+          if (onFindByBusNumber) {
+            await onFindByBusNumber(val);
+          } else {
+            const bus = await lookupBus(val);
+            goToPassengerBus(bus.busNumber);
+          }
         } catch (err) {
           errorMsg = err?.message || 'Bus not found.';
           shakeTargetId = 'fallback-bus-btn';

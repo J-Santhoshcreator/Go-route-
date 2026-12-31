@@ -1,6 +1,6 @@
 /**
  * GoRoute Passenger Portal
- * Mobile-first with selective liquid-glass navigation/overlays.
+ * Mobile-first passenger navigation and views.
  * Includes: Lookup + QR Scanner, Focused Bus Home, Govt Route Timeline,
  * Private Destination Progress, Request Extra Time, Status & Notifications,
  * Emergency Report, Contact, and Privacy Policy.
@@ -138,28 +138,6 @@ function isOwnedByCurrentDevice(req, deviceId, trackedIds) {
 }
 
 const PERSISTENT_NAV_ID = 'passenger-bnav-persistent';
-let liquidNavListenerReady = false;
-
-function ensureLiquidNavClickGlide() {
-  if (liquidNavListenerReady || typeof document === 'undefined') return;
-  liquidNavListenerReady = true;
-  document.addEventListener('click', (ev) => {
-    const item = ev.target?.closest?.(`#${PERSISTENT_NAV_ID} .p-bnav__item[data-nav-idx]`);
-    if (!item) return;
-    const nav = item.closest('.p-bnav');
-    if (!nav) return;
-    const idx = Number(item.dataset.navIdx);
-    if (!Number.isFinite(idx)) return;
-    nav.classList.remove('is-no-active');
-    nav.style.setProperty('--active-idx', String(idx));
-    nav.querySelectorAll('.p-bnav__item').forEach((el) => {
-      const active = el === item;
-      el.classList.toggle('is-active', active);
-      if (active) el.setAttribute('aria-current', 'page');
-      else el.removeAttribute('aria-current');
-    });
-  });
-}
 
 export function removePersistentPassengerNav() {
   if (typeof document === 'undefined') return;
@@ -167,9 +145,8 @@ export function removePersistentPassengerNav() {
   if (existing) existing.remove();
 }
 
-function syncPersistentPassengerNav({ navMode, navSignature, navItems, activeIdx, hasMatch }) {
+function syncPersistentPassengerNav({ navSignature, navItems }) {
   if (typeof document === 'undefined') return;
-  ensureLiquidNavClickGlide();
 
   let nav = document.getElementById(PERSISTENT_NAV_ID);
   const needsRebuild = !nav || nav.dataset.navSig !== navSignature;
@@ -181,30 +158,21 @@ function syncPersistentPassengerNav({ navMode, navSignature, navItems, activeIdx
       nav.className = 'p-bnav';
       document.body.appendChild(nav);
     }
-    nav.dataset.navMode = navMode;
     nav.dataset.navSig = navSignature;
-    nav.setAttribute('aria-label', navMode === 'bus' ? 'Bus quick navigation' : 'Passenger quick navigation');
+    nav.setAttribute('aria-label', 'Bus navigation');
     nav.style.setProperty('--tab-count', String(navItems.length));
-    nav.style.setProperty('--active-idx', String(activeIdx));
-    nav.classList.toggle('is-no-active', !hasMatch);
-    nav.innerHTML = `
-      <span class="p-bnav__indicator" aria-hidden="true"></span>
-      ${navItems
-        .map(
-          (item, idx) => `
-        <a class="p-bnav__item ${item.active ? 'is-active' : ''}" data-nav-idx="${idx}" data-nav-key="${item.key}" href="${item.href}" ${item.active ? 'aria-current="page"' : ''}>
+    nav.innerHTML = navItems
+      .map(
+        (item) => `
+        <a class="p-bnav__item ${item.active ? 'is-active' : ''}" data-nav-key="${item.key}" href="${item.href}" ${item.active ? 'aria-current="page"' : ''}>
           <span class="p-bnav__icon">${item.icon}</span>
           <span class="p-bnav__label">${escapeHtml(item.label)}</span>
           <span class="p-bnav__badge" ${item.badge > 0 ? '' : 'hidden'}>${item.badge > 0 ? item.badge : ''}</span>
         </a>`
-        )
-        .join('')}
-    `;
+      )
+      .join('');
     return;
   }
-
-  nav.classList.toggle('is-no-active', !hasMatch);
-  nav.style.setProperty('--active-idx', String(activeIdx));
 
   nav.querySelectorAll('.p-bnav__item[data-nav-key]').forEach((el) => {
     const item = navItems.find((n) => n.key === el.dataset.navKey);
@@ -240,10 +208,9 @@ function renderPassengerLayout({ activeTab = '', busNumber = '', showBottomNav =
 
   const encodedBus = busNumber ? encodeURIComponent(normalizeBusNumber(busNumber)) : '';
   const isLocationActive = ['location', 'route', 'map'].includes(activeTab);
+  const showBusBottomNav = Boolean(showBottomNav && encodedBus);
 
-  const showBusLiquidNav = Boolean(showBottomNav && encodedBus);
-
-  if (showBusLiquidNav) {
+  if (showBusBottomNav) {
     const navItems = [
       { key: 'home', label: 'Overview', href: `#/bus/${encodedBus}`, icon: icons.home(19), active: activeTab === 'home', badge: 0 },
       { key: 'location', label: 'Location', href: `#/bus/${encodedBus}/location`, icon: icons.mapPin(19), active: isLocationActive, badge: 0 },
@@ -251,17 +218,9 @@ function renderPassengerLayout({ activeTab = '', busNumber = '', showBottomNav =
       { key: 'requests', label: 'Status', href: `#/bus/${encodedBus}/requests`, icon: icons.bell(19), active: activeTab === 'requests', badge: updatedCount },
       { key: 'emergency', label: 'Emergency', href: `#/bus/${encodedBus}/emergency`, icon: icons.alert(19), active: activeTab === 'emergency', badge: 0 },
     ];
-    const activeIdx = Math.max(
-      0,
-      navItems.findIndex((item) => item.active)
-    );
-    const hasMatch = navItems.some((item) => item.active);
     syncPersistentPassengerNav({
-      navMode: 'bus',
       navSignature: `bus:${encodedBus}`,
       navItems,
-      activeIdx,
-      hasMatch,
     });
   } else {
     removePersistentPassengerNav();
@@ -282,11 +241,11 @@ function renderPassengerLayout({ activeTab = '', busNumber = '', showBottomNav =
         </div>
       </header>
 
-      <main id="app-main" class="p-main ${showBusLiquidNav ? '' : 'p-main--no-bnav'}">
+      <main id="app-main" class="p-main ${showBusBottomNav ? '' : 'p-main--no-bnav'}">
         ${contentHtml}
       </main>
 
-      <footer class="p-footer ${showBusLiquidNav ? 'p-footer--with-bnav' : ''}">
+      <footer class="p-footer ${showBusBottomNav ? 'p-footer--with-bnav' : ''}">
         <div class="p-footer__inner p-footer__inner--credit">
           <span class="p-footer__credit">Developed by <strong class="p-footer__developer">Santhosh J</strong></span>
         </div>

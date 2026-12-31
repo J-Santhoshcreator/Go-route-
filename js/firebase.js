@@ -29,7 +29,7 @@ export const db = isBrowser
   ? initializeFirestore(
       app,
       {
-        experimentalAutoDetectLongPolling: true,
+        experimentalForceLongPolling: true,
         experimentalLongPollingOptions: { timeoutSeconds: 25 },
       },
       firebaseConfig.firestoreDatabaseId || undefined
@@ -297,7 +297,8 @@ async function testConnection() {
     return;
   }
   const ref = doc(db, 'test', 'connection');
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  const retryDelaysMs = [2500, 5000];
+  for (let attempt = 0; attempt <= retryDelaysMs.length; attempt += 1) {
     try {
       await getDocFromServer(ref);
       return;
@@ -305,14 +306,19 @@ async function testConnection() {
       if (!isOfflineOrUnavailableError(error)) {
         return;
       }
-      if (attempt === 0) {
-        await new Promise((resolve) => setTimeout(resolve, 2000));
+      if (attempt < retryDelaysMs.length) {
+        await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt]));
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
           return;
         }
         continue;
       }
-      console.error('Please check your Firebase configuration.');
+      const msg = error instanceof Error ? error.message.toLowerCase() : String(error || '').toLowerCase();
+      if (msg.includes('the client is offline')) {
+        console.error('Please check your Firebase configuration.');
+      } else {
+        console.warn('Firestore is temporarily unreachable; operating in offline mode until reconnected.');
+      }
     }
   }
 }
