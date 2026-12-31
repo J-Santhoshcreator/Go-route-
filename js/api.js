@@ -63,6 +63,7 @@ import {
   normalizeTicketKey,
   todayISO,
 } from './utils.js';
+import { sendBookingCancellationEmail } from './email.js';
 
 function normalizeEmail(email) {
   return String(email || '').trim().toLowerCase();
@@ -3498,6 +3499,22 @@ export async function adminCancelTicketBooking(bookingId) {
       });
     }
     await batch.commit();
+    if (target.passengerEmail) {
+      sendBookingCancellationEmail({
+        bookingId,
+        passengerName: target.passengerName || '',
+        passengerEmail: target.passengerEmail,
+        busNumber: target.busNumber || code,
+        travelDate: target.travelDate || dateStr,
+        boardingStop: target.boardingStop || '',
+        dropStop: target.dropStop || '',
+        seatNumbers: seats,
+        totalFare: target.totalFare || 0,
+        paymentId: target.paymentId || '',
+        refundStatus: target.paymentStatus === 'Paid' ? 'Refunded' : 'None',
+        reason: 'cancelled',
+      }).catch(() => {});
+    }
     await logActivityToFirestore(
       `Cancelled booking ${bookingId} on ${code} (released seat${seats.length === 1 ? '' : 's'} ${seats.join(', ')})`
     );

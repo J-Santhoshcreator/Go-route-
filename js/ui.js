@@ -225,6 +225,134 @@ export function hideFullscreenLoader() {
   if (el) el.hidden = true;
 }
 
+export function showPaymentBusLoader(text = 'Verifying payment...') {
+  let el = document.getElementById('payment-bus-loader');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'payment-bus-loader';
+    el.className = 'payment-bus-loader';
+    el.setAttribute('role', 'status');
+    el.setAttribute('aria-live', 'polite');
+    el.innerHTML = `
+      <div class="payment-bus-loader__card">
+        <div class="payment-bus-loader__brand">Go Route</div>
+        <div class="payment-bus-loader__stage" aria-hidden="true">
+          <div class="payment-bus-loader__clouds">
+            <span class="payment-bus-loader__cloud payment-bus-loader__cloud--1"></span>
+            <span class="payment-bus-loader__cloud payment-bus-loader__cloud--2"></span>
+          </div>
+          <div class="payment-bus-loader__bus-wrap">
+            <svg class="payment-bus-loader__bus" viewBox="0 0 112 52" width="112" height="52" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <linearGradient id="gr-pay-beam" x1="0" y1="0" x2="1" y2="0">
+                  <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.55"/>
+                  <stop offset="100%" stop-color="#f59e0b" stop-opacity="0"/>
+                </linearGradient>
+              </defs>
+              <polygon class="payment-bus-loader__beam" points="94,30 112,24 112,41 94,37" fill="url(#gr-pay-beam)"/>
+              <rect x="6" y="10" width="84" height="29" rx="6" fill="#17365D"/>
+              <path d="M78 10h6a6 6 0 0 1 6 6v17a6 6 0 0 1-6 6h-6z" fill="#245B8F"/>
+              <rect x="13" y="15" width="14" height="10" rx="2" fill="#DCE8F3"/>
+              <rect x="30" y="15" width="14" height="10" rx="2" fill="#DCE8F3"/>
+              <rect x="47" y="15" width="14" height="10" rx="2" fill="#DCE8F3"/>
+              <rect x="64" y="15" width="12" height="10" rx="2" fill="#DCE8F3"/>
+              <rect x="79" y="15" width="8" height="12" rx="1.5" fill="#EAF1F7"/>
+              <rect x="6" y="29.5" width="84" height="2.6" fill="#3B82C4"/>
+              <rect class="payment-bus-loader__headlight" x="86" y="31.5" width="4" height="3.5" rx="1" fill="#FBBF24"/>
+              <rect class="payment-bus-loader__hazard" x="6" y="31.5" width="3.5" height="3.5" rx="1" fill="#EF4444"/>
+              <g class="payment-bus-loader__wheel">
+                <circle cx="25" cy="40" r="6.2" fill="#1E293B"/>
+                <circle cx="25" cy="40" r="2.7" fill="#E2E8F0"/>
+                <line x1="25" y1="35.2" x2="25" y2="44.8" stroke="#64748B" stroke-width="1"/>
+              </g>
+              <g class="payment-bus-loader__wheel">
+                <circle cx="71" cy="40" r="6.2" fill="#1E293B"/>
+                <circle cx="71" cy="40" r="2.7" fill="#E2E8F0"/>
+                <line x1="71" y1="35.2" x2="71" y2="44.8" stroke="#64748B" stroke-width="1"/>
+              </g>
+            </svg>
+          </div>
+          <div class="payment-bus-loader__barrier">
+            <svg viewBox="0 0 38 42" width="38" height="42" xmlns="http://www.w3.org/2000/svg">
+              <rect x="4" y="12" width="30" height="11" rx="2" fill="#DC2626"/>
+              <polygon points="10,12 16,12 12,23 6,23" fill="#FFFFFF"/>
+              <polygon points="22,12 28,12 24,23 18,23" fill="#FFFFFF"/>
+              <rect x="8" y="23" width="3.5" height="17" fill="#475569"/>
+              <rect x="26.5" y="23" width="3.5" height="17" fill="#475569"/>
+              <circle class="payment-bus-loader__beacon" cx="19" cy="9" r="3.5" fill="#F59E0B"/>
+            </svg>
+          </div>
+          <div class="payment-bus-loader__impact">
+            <span class="payment-bus-loader__smoke payment-bus-loader__smoke--1"></span>
+            <span class="payment-bus-loader__smoke payment-bus-loader__smoke--2"></span>
+            <span class="payment-bus-loader__smoke payment-bus-loader__smoke--3"></span>
+            <span class="payment-bus-loader__spark payment-bus-loader__spark--1"></span>
+            <span class="payment-bus-loader__spark payment-bus-loader__spark--2"></span>
+            <span class="payment-bus-loader__spark payment-bus-loader__spark--3"></span>
+          </div>
+          <div class="payment-bus-loader__road"></div>
+        </div>
+        <p id="payment-bus-loader-text" class="payment-bus-loader__text"></p>
+        <p id="payment-bus-loader-sub" class="payment-bus-loader__sub">Please keep this window open while we confirm your seat.</p>
+        <div id="payment-bus-loader-actions" class="payment-bus-loader__actions" hidden>
+          <button type="button" id="payment-bus-loader-close" class="btn btn--primary btn--sm">Try Again</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(el);
+  }
+  el.classList.remove('is-crashed');
+  el.setAttribute('aria-busy', 'true');
+  const label = el.querySelector('#payment-bus-loader-text');
+  const sub = el.querySelector('#payment-bus-loader-sub');
+  const actions = el.querySelector('#payment-bus-loader-actions');
+  if (label) label.textContent = text;
+  if (sub) sub.textContent = 'Please keep this window open while we confirm your seat.';
+  if (actions) actions.hidden = true;
+  el.hidden = false;
+}
+
+export function updatePaymentBusLoader(text) {
+  const el = document.getElementById('payment-bus-loader');
+  if (!el || el.hidden) {
+    showPaymentBusLoader(text);
+    return;
+  }
+  el.classList.remove('is-crashed');
+  const label = el.querySelector('#payment-bus-loader-text');
+  if (label) label.textContent = text;
+}
+
+export function showPaymentBusCrash(title = 'Payment Failed', detail = 'Your payment could not be completed. No seat was booked.', buttonLabel = 'Try Again') {
+  showPaymentBusLoader(title);
+  const el = document.getElementById('payment-bus-loader');
+  if (!el) return;
+  el.classList.remove('is-crashed');
+  // Trigger reflow so the crash animation replays cleanly on repeated failures.
+  void el.offsetWidth;
+  el.classList.add('is-crashed');
+  el.setAttribute('aria-busy', 'false');
+
+  const label = el.querySelector('#payment-bus-loader-text');
+  const sub = el.querySelector('#payment-bus-loader-sub');
+  const actions = el.querySelector('#payment-bus-loader-actions');
+  const closeBtn = el.querySelector('#payment-bus-loader-close');
+  if (label) label.textContent = title;
+  if (sub) sub.textContent = detail;
+  if (closeBtn) {
+    closeBtn.textContent = buttonLabel;
+    closeBtn.onclick = () => hidePaymentBusLoader();
+  }
+  if (actions) actions.hidden = false;
+}
+
+export function hidePaymentBusLoader() {
+  const el = document.getElementById('payment-bus-loader');
+  if (!el) return;
+  el.classList.remove('is-crashed');
+  el.hidden = true;
+}
+
 export function renderBusSkeleton() {
   return `
     <div class="card stack-md" aria-busy="true" aria-label="Loading bus information">

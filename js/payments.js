@@ -78,13 +78,14 @@ export async function refundVerifiedPayment(payment) {
   }
 }
 
-export async function processRazorpayPayment(orderPayload, config) {
+export async function processRazorpayPayment(orderPayload, config, { onStatus } = {}) {
   if (!config?.razorpay?.enabled) {
     throw new Error(
       'Razorpay is not connected yet. Add RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET to your .env file in the project root and restart the localhost server.'
     );
   }
 
+  onStatus?.('creating_order', 'Preparing secure payment...');
   const order = await apiJson('/api/payments/razorpay/order', {
     method: 'POST',
     body: JSON.stringify(orderPayload),
@@ -111,12 +112,14 @@ export async function processRazorpayPayment(orderPayload, config) {
         ondismiss: () => {
           if (!settled) {
             settled = true;
+            onStatus?.('idle', '');
             reject(new Error('Razorpay payment window was closed before completing payment.'));
           }
         },
       },
       handler: async (response) => {
         try {
+          onStatus?.('verifying', 'Verifying payment with Razorpay...');
           const verified = await apiJson('/api/payments/razorpay/verify', {
             method: 'POST',
             body: JSON.stringify(response),
@@ -125,6 +128,7 @@ export async function processRazorpayPayment(orderPayload, config) {
           resolve(verified);
         } catch (err) {
           settled = true;
+          onStatus?.('idle', '');
           reject(err);
         }
       },
@@ -133,10 +137,12 @@ export async function processRazorpayPayment(orderPayload, config) {
     rzp.on('payment.failed', (resp) => {
       if (!settled) {
         settled = true;
+        onStatus?.('idle', '');
         reject(new Error(resp?.error?.description || 'Razorpay payment failed.'));
       }
     });
 
+    onStatus?.('checkout_open', '');
     rzp.open();
   });
 }

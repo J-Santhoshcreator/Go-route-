@@ -712,6 +712,341 @@
   color: var(--color-text);
 }
 
+/* Moving Bus Payment Verification Overlay */
+.payment-bus-loader {
+  position: fixed;
+  inset: 0;
+  z-index: 980;
+  background: rgba(15, 31, 56, 0.52);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+}
+
+.payment-bus-loader[hidden] {
+  display: none;
+}
+
+.payment-bus-loader__card {
+  width: 100%;
+  max-width: 390px;
+  background: var(--color-white);
+  border: 1px solid var(--color-border);
+  border-radius: 20px;
+  padding: 26px 24px 24px;
+  text-align: center;
+  box-shadow: 0 24px 48px -20px rgba(15, 31, 56, 0.42);
+  animation: gr-scale-in 0.22s ease;
+}
+
+.payment-bus-loader__brand {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--color-primary, #17365d);
+  margin-bottom: 12px;
+  opacity: 0.78;
+}
+
+.payment-bus-loader__stage {
+  position: relative;
+  height: 76px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, #eff5fc 0%, #e1ecf8 76%, #cbd5e1 76%, #94a3b8 100%);
+  overflow: hidden;
+  border: 1px solid #d7e3f0;
+  margin-bottom: 16px;
+  container-type: inline-size;
+}
+
+.payment-bus-loader__clouds {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.payment-bus-loader__cloud {
+  position: absolute;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.85);
+}
+
+.payment-bus-loader__cloud--1 {
+  width: 34px;
+  top: 12px;
+  left: 100%;
+  animation: gr-pay-cloud 4.2s linear infinite;
+}
+
+.payment-bus-loader__cloud--2 {
+  width: 24px;
+  top: 24px;
+  left: 100%;
+  animation: gr-pay-cloud 5.6s linear 1.9s infinite;
+}
+
+.payment-bus-loader__bus-wrap {
+  position: absolute;
+  left: 0;
+  bottom: 11px;
+  width: 112px;
+  height: 52px;
+  animation: gr-pay-bus-drive 2.9s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+  will-change: transform;
+}
+
+.payment-bus-loader__bus {
+  display: block;
+  animation: gr-pay-bus-bob 0.45s ease-in-out infinite alternate;
+}
+
+.payment-bus-loader__wheel {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: gr-pay-wheel 0.55s linear infinite;
+}
+
+.payment-bus-loader__road {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 6px;
+  height: 3px;
+  background: repeating-linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.92) 0 18px,
+    transparent 18px 34px
+  );
+  animation: gr-pay-road 0.55s linear infinite;
+}
+
+.payment-bus-loader__text {
+  margin: 0 0 6px;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--color-navy, #17365d);
+}
+
+.payment-bus-loader__sub {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--color-text-secondary, #526277);
+  line-height: 1.45;
+}
+
+@keyframes gr-pay-bus-drive {
+  0% {
+    transform: translateX(-118px);
+  }
+  50% {
+    transform: translateX(calc(50cqw - 56px));
+  }
+  100% {
+    transform: translateX(calc(100cqw + 16px));
+  }
+}
+
+@keyframes gr-pay-bus-bob {
+  from { transform: translateY(0px); }
+  to { transform: translateY(-2px); }
+}
+
+@keyframes gr-pay-wheel {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes gr-pay-road {
+  from { transform: translateX(0); }
+  to { transform: translateX(-34px); }
+}
+
+@keyframes gr-pay-cloud {
+  from { transform: translateX(0); }
+  to { transform: translateX(-440px); }
+}
+
+/* Bus Accident / Payment Failed State */
+.payment-bus-loader__barrier {
+  position: absolute;
+  right: 18px;
+  bottom: 9px;
+  width: 38px;
+  height: 42px;
+  opacity: 0;
+  transform: translateX(24px);
+  pointer-events: none;
+}
+
+.payment-bus-loader__impact {
+  position: absolute;
+  right: 48px;
+  bottom: 18px;
+  width: 44px;
+  height: 44px;
+  pointer-events: none;
+  opacity: 0;
+}
+
+.payment-bus-loader__smoke {
+  position: absolute;
+  border-radius: 50%;
+  background: rgba(148, 163, 184, 0.85);
+}
+
+.payment-bus-loader__smoke--1 { width: 16px; height: 16px; right: 6px; bottom: 8px; }
+.payment-bus-loader__smoke--2 { width: 12px; height: 12px; right: 18px; bottom: 14px; }
+.payment-bus-loader__smoke--3 { width: 10px; height: 10px; right: 0px; bottom: 18px; }
+
+.payment-bus-loader__spark {
+  position: absolute;
+  width: 7px;
+  height: 2.5px;
+  border-radius: 99px;
+  background: #f59e0b;
+}
+
+.payment-bus-loader__spark--1 { right: 8px; bottom: 14px; transform: rotate(-35deg); }
+.payment-bus-loader__spark--2 { right: 4px; bottom: 20px; transform: rotate(-72deg); }
+.payment-bus-loader__spark--3 { right: 14px; bottom: 10px; transform: rotate(15deg); }
+
+.payment-bus-loader__actions {
+  margin-top: 14px;
+  display: flex;
+  justify-content: center;
+}
+
+.payment-bus-loader.is-crashed .payment-bus-loader__card {
+  border-color: #f3c4c4;
+  animation: gr-pay-card-bump 0.42s ease 0.56s both;
+}
+
+.payment-bus-loader.is-crashed .payment-bus-loader__stage {
+  background: linear-gradient(180deg, #fef2f2 0%, #fee2e2 76%, #cbd5e1 76%, #94a3b8 100%);
+  border-color: #fecaca;
+}
+
+.payment-bus-loader.is-crashed .payment-bus-loader__text {
+  color: #b91c1c;
+}
+
+.payment-bus-loader.is-crashed .payment-bus-loader__cloud,
+.payment-bus-loader.is-crashed .payment-bus-loader__road {
+  animation-play-state: paused;
+}
+
+.payment-bus-loader.is-crashed .payment-bus-loader__barrier {
+  opacity: 1;
+  transform: translateX(0);
+  animation: gr-pay-barrier-hit 1.05s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.payment-bus-loader.is-crashed .payment-bus-loader__bus-wrap {
+  animation: gr-pay-bus-crash 0.95s cubic-bezier(0.2, 0.85, 0.35, 1) forwards;
+}
+
+.payment-bus-loader.is-crashed .payment-bus-loader__bus {
+  animation: gr-pay-bus-tilt 0.95s ease-out forwards;
+}
+
+.payment-bus-loader.is-crashed .payment-bus-loader__wheel {
+  animation: gr-pay-wheel 0.25s linear 2;
+}
+
+.payment-bus-loader.is-crashed .payment-bus-loader__hazard,
+.payment-bus-loader.is-crashed .payment-bus-loader__beacon {
+  animation: gr-pay-hazard 0.5s steps(2, start) infinite;
+}
+
+.payment-bus-loader.is-crashed .payment-bus-loader__impact {
+  animation: gr-pay-impact-pop 0.9s ease-out 0.55s forwards;
+}
+
+.payment-bus-loader.is-crashed .payment-bus-loader__smoke--1 {
+  animation: gr-pay-smoke-rise 1.4s ease-out 0.56s infinite;
+}
+.payment-bus-loader.is-crashed .payment-bus-loader__smoke--2 {
+  animation: gr-pay-smoke-rise 1.6s ease-out 0.82s infinite;
+}
+.payment-bus-loader.is-crashed .payment-bus-loader__smoke--3 {
+  animation: gr-pay-smoke-rise 1.5s ease-out 0.68s infinite;
+}
+
+@keyframes gr-pay-bus-crash {
+  0% { transform: translateX(-110px); }
+  58% { transform: translateX(calc(100cqw - 134px)); }
+  74% { transform: translateX(calc(100cqw - 150px)); }
+  88% { transform: translateX(calc(100cqw - 140px)); }
+  100% { transform: translateX(calc(100cqw - 144px)); }
+}
+
+@keyframes gr-pay-bus-tilt {
+  0%, 54% { transform: rotate(0deg) translateY(0); }
+  66% { transform: rotate(6deg) translateY(2px); }
+  82% { transform: rotate(-3.5deg) translateY(-1px); }
+  100% { transform: rotate(-2deg) translateY(0); }
+}
+
+@keyframes gr-pay-barrier-hit {
+  0%, 54% { transform: translateX(0) rotate(0deg); }
+  65% { transform: translateX(8px) rotate(18deg); }
+  82% { transform: translateX(4px) rotate(8deg); }
+  100% { transform: translateX(6px) rotate(12deg); }
+}
+
+@keyframes gr-pay-card-bump {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-6px); }
+  50% { transform: translateX(5px); }
+  75% { transform: translateX(-3px); }
+}
+
+@keyframes gr-pay-impact-pop {
+  0% { opacity: 0; transform: scale(0.4); }
+  25% { opacity: 1; transform: scale(1.15); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+@keyframes gr-pay-smoke-rise {
+  0% { opacity: 0.8; transform: translate(0, 0) scale(0.75); }
+  100% { opacity: 0; transform: translate(-10px, -28px) scale(1.6); }
+}
+
+@keyframes gr-pay-hazard {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.15; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .payment-bus-loader__bus-wrap,
+  .payment-bus-loader.is-crashed .payment-bus-loader__bus-wrap {
+    animation: none;
+    left: 50%;
+    transform: translateX(-50%);
+  }
+  .payment-bus-loader__bus,
+  .payment-bus-loader__wheel,
+  .payment-bus-loader__road,
+  .payment-bus-loader__cloud,
+  .payment-bus-loader.is-crashed .payment-bus-loader__card,
+  .payment-bus-loader.is-crashed .payment-bus-loader__bus,
+  .payment-bus-loader.is-crashed .payment-bus-loader__barrier,
+  .payment-bus-loader.is-crashed .payment-bus-loader__smoke,
+  .payment-bus-loader.is-crashed .payment-bus-loader__hazard,
+  .payment-bus-loader.is-crashed .payment-bus-loader__beacon {
+    animation: none;
+  }
+  .payment-bus-loader.is-crashed .payment-bus-loader__barrier,
+  .payment-bus-loader.is-crashed .payment-bus-loader__impact {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 /* Modals */
 .modal-backdrop {
   position: fixed;

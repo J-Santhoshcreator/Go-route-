@@ -47,6 +47,79 @@ export async function sendBookingConfirmationEmail(booking) {
   });
 }
 
+export async function sendWelcomeEmail({ name, email, referenceId = '' }) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail) {
+    return { ok: false, sent: false, skipped: true };
+  }
+  const storageKey = 'goroute_welcomed_emails_v1';
+  let seen = [];
+  try {
+    seen = JSON.parse(localStorage.getItem(storageKey) || '[]');
+    if (!Array.isArray(seen)) seen = [];
+    if (seen.includes(cleanEmail)) {
+      return { ok: true, sent: true, duplicate: true };
+    }
+  } catch {
+    seen = [];
+  }
+  const res = await postEmailJson('/api/email/welcome', {
+    name: name || '',
+    email: cleanEmail,
+    referenceId,
+  });
+  if (res.sent) {
+    try {
+      const next = [...new Set([...seen, cleanEmail])].slice(-50);
+      localStorage.setItem(storageKey, JSON.stringify(next));
+    } catch {
+      // ignore storage quota failures
+    }
+  }
+  return res;
+}
+
+export async function sendBookingCancellationEmail(booking) {
+  if (!booking?.passengerEmail || !booking?.bookingId) {
+    return { ok: false, sent: false, skipped: true };
+  }
+  return postEmailJson('/api/email/booking-cancellation', {
+    bookingId: booking.bookingId,
+    passengerName: booking.passengerName || '',
+    passengerEmail: booking.passengerEmail,
+    busNumber: booking.busNumber || '',
+    travelDate: booking.travelDate || '',
+    boardingStop: booking.boardingStop || '',
+    dropStop: booking.dropStop || '',
+    seatNumbers: booking.seatNumbers || [],
+    totalFare: booking.totalFare || 0,
+    paymentId: booking.paymentId || '',
+    refundStatus: booking.refundStatus || 'Pending',
+    reason: booking.reason || 'cancelled',
+  });
+}
+
+export async function sendThankYouEmail({
+  referenceId = '',
+  name = '',
+  email = '',
+  reason = 'feedback',
+  rating = 0,
+  category = '',
+}) {
+  if (!email) {
+    return { ok: false, sent: false, skipped: true };
+  }
+  return postEmailJson('/api/email/thank-you', {
+    referenceId,
+    name,
+    email,
+    reason,
+    rating,
+    category,
+  });
+}
+
 export async function sendContactConfirmationEmail({ referenceId, name, email, topic }) {
   if (!referenceId || !email) {
     return { ok: false, sent: false, skipped: true };

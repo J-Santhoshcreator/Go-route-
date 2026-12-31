@@ -27,9 +27,12 @@ import {
   shouldUseAiAutoLocate,
 } from '../ai-auto-locate.js';
 import {
+  sendBookingCancellationEmail,
   sendBookingConfirmationEmail,
   sendContactConfirmationEmail,
   sendEmergencyAlertEmail,
+  sendThankYouEmail,
+  sendWelcomeEmail,
 } from '../email.js';
 import {
   fetchPaymentGatewayConfig,
@@ -52,6 +55,7 @@ import {
 import { renderUnifiedLoginCard } from './login.js';
 import {
   hideFullscreenLoader,
+  hidePaymentBusLoader,
   mountRouteMap,
   openModal,
   renderBrand,
@@ -61,8 +65,11 @@ import {
   setButtonSuccess,
   showAlertModal,
   showFullscreenLoader,
+  showPaymentBusCrash,
+  showPaymentBusLoader,
   showToast,
   triggerButtonShake,
+  updatePaymentBusLoader,
 } from '../ui.js';
 import {
   escapeHtml,
@@ -2736,11 +2743,22 @@ export function renderFeedbackPage(root) {
       try {
         const saved = await submitContactMessage({ name, email, topic, message });
         setButtonSuccess(btn, 'Feedback Sent');
-        sendContactConfirmationEmail({
+        sendThankYouEmail({
           referenceId: saved.id,
           name,
           email,
-          topic,
+          reason: 'feedback',
+          rating: selectedRating,
+          category,
+        }).then((emailRes) => {
+          if (!emailRes.sent && emailRes.error) {
+            showToast({
+              title: 'Feedback saved (email not sent)',
+              message: emailRes.error,
+              type: 'warning',
+              duration: 7000,
+            });
+          }
         }).catch(() => {});
         showToast({
           title: 'Feedback received',
@@ -4257,7 +4275,9 @@ export async function renderBookTicketPage(root, initialBusNumber = '', _navigat
 
       isSubmitting = true;
       setButtonLoading(submitBtn, true, 'Checking seat availability...');
+      showPaymentBusLoader('Checking seat availability...');
       let paymentReceipt = null;
+      let amountInr = 0;
       try {
         // Pre-flight check ensures no payment is collected if a seat was locked moments earlier
         const latestLocks = await fetchBusSeatLocks(selectedBusNumber, travelDate).catch(() => liveLocks);
@@ -4278,7 +4298,7 @@ export async function renderBookTicketPage(root, initialBusNumber = '', _navigat
         }
 
         const activeBus = getActiveBus();
-        const amountInr = computeSeatFare(activeBus, boardingStop, dropStop) * selectedSeats.length;
+        amountInr = computeSeatFare(activeBus, boardingStop, dropStop) * selectedSeats.length;
 
         setButtonLoading(submitBtn, true, 'Opening Razorpay...');
         paymentReceipt = await processRazorpayPayment(
@@ -4291,10 +4311,24 @@ export async function renderBookTicketPage(root, initialBusNumber = '', _navigat
             passengerPhone,
             passengerEmail,
           },
-          paymentConfig
+          paymentConfig,
+          {
+            onStatus: (stage, message) => {
+              if (stage === 'creating_order') {
+                showPaymentBusLoader(message || 'Preparing secure payment...');
+              } else if (stage === 'checkout_open') {
+                hidePaymentBusLoader();
+              } else if (stage === 'verifying') {
+                showPaymentBusLoader(message || 'Verifying payment with Razorpay...');
+              } else {
+                hidePaymentBusLoader();
+              }
+            },
+          }
         );
 
         setButtonLoading(submitBtn, true, 'Locking seat(s)...');
+        updatePaymentBusLoader('Confirming & locking your seat(s)...');
         const booking = await bookTicketAtomic({
           busNumber: selectedBusNumber,
           travelDate,
@@ -4313,11 +4347,25 @@ export async function renderBookTicketPage(root, initialBusNumber = '', _navigat
         conflictAlert = '';
         let receiptNote = '';
         if (booking.passengerEmail) {
+          updatePaymentBusLoader('Sending confirmation email...');
           const emailRes = await sendBookingConfirmationEmail(booking);
+          sendWelcomeEmail({
+            name: booking.passengerName,
+            email: booking.passengerEmail,
+            referenceId: booking.bookingId,
+          }).catch(() => {});
           if (emailRes.sent) {
             receiptNote = ` Receipt emailed to ${booking.passengerEmail}.`;
+          } else if (emailRes.error) {
+            showToast({
+              title: 'Email not sent',
+              message: emailRes.error,
+              type: 'warning',
+              duration: 8000,
+            });
           }
         }
+        hidePaymentBusLoader();
         showToast({
           title: 'Payment & Ticket confirmed',
           message: `${booking.bookingId} paid via Razorpay and locked seat(s) ${booking.seatNumbers.join(', ')}.${receiptNote}`,
@@ -4328,16 +4376,38 @@ export async function renderBookTicketPage(root, initialBusNumber = '', _navigat
       } catch (err) {
         if (err?.code === 'SEAT_CONFLICT') {
           let refundSuffix = '';
+          let refunded = null;
           if (paymentReceipt?.paymentId) {
-            const refunded = await refundVerifiedPayment(paymentReceipt);
+            refunded = await refundVerifiedPayment(paymentReceipt);
             refundSuffix = refunded
               ? ` Payment ${paymentReceipt.paymentId} was automatically refunded.`
               : ` Contact support with payment ID ${paymentReceipt.paymentId} for refund.`;
+            if (passengerEmail) {
+              sendBookingCancellationEmail({
+                bookingId: paymentReceipt.orderId || paymentReceipt.paymentId,
+                passengerName,
+                passengerEmail,
+                busNumber: selectedBusNumber,
+                travelDate,
+                boardingStop,
+                dropStop,
+                seatNumbers: Array.isArray(err.conflictSeats) && err.conflictSeats.length ? err.conflictSeats : selectedSeats,
+                totalFare: amountInr,
+                paymentId: paymentReceipt.paymentId,
+                refundStatus: refunded ? 'Refunded' : 'Pending',
+                reason: 'seat_conflict',
+              }).catch(() => {});
+            }
           }
           const hit = Array.isArray(err.conflictSeats) ? err.conflictSeats : [];
           conflictSeats = hit;
           selectedSeats = selectedSeats.filter((s) => !hit.includes(s));
           conflictAlert = `${err.message || 'Selected seat was just booked by another passenger.'}${refundSuffix}`;
+          showPaymentBusCrash(
+            'Oops! Seat Already Taken',
+            conflictAlert,
+            'Pick Another Seat'
+          );
           try {
             liveLocks = await fetchBusSeatLocks(selectedBusNumber, travelDate);
           } catch {
@@ -4345,8 +4415,14 @@ export async function renderBookTicketPage(root, initialBusNumber = '', _navigat
           }
           syncSeatDomOnly();
         } else {
-          errEl.textContent = err?.message || 'Unable to complete payment right now.';
+          const failMsg = err?.message || 'Unable to complete payment right now.';
+          errEl.textContent = failMsg;
           errEl.hidden = false;
+          showPaymentBusCrash(
+            'Payment Failed',
+            failMsg,
+            'Try Again'
+          );
         }
       } finally {
         isSubmitting = false;

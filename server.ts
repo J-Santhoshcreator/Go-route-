@@ -148,6 +148,17 @@ function isSafeExternalId(val: string): boolean {
 /* ---------- Resend Email Helpers (Server-Side Only) ---------- */
 const emailRateBuckets = new Map<string, number[]>();
 const sentBookingReceipts = new Map<string, number>();
+const sentWelcomeEmails = new Map<string, number>();
+const sentCancellationEmails = new Map<string, number>();
+const sentThankYouEmails = new Map<string, number>();
+
+function pruneSentCache(cache: Map<string, number>, maxSize = 5000, ttlMs = 24 * 60 * 60 * 1000) {
+  if (cache.size <= maxSize) return;
+  const now = Date.now();
+  for (const [k, ts] of cache.entries()) {
+    if (now - ts > ttlMs) cache.delete(k);
+  }
+}
 
 function checkEmailRateLimit(bucketKey: string, maxRequests = 5, windowMs = 60_000): boolean {
   const now = Date.now();
@@ -195,19 +206,68 @@ function isValidEmailAddress(val: string): boolean {
   return /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(val);
 }
 
+const FREE_WEBMAIL_DOMAINS = new Set([
+  'gmail.com',
+  'googlemail.com',
+  'yahoo.com',
+  'outlook.com',
+  'hotmail.com',
+  'live.com',
+  'icloud.com',
+  'proton.me',
+  'protonmail.com',
+]);
+
+function normalizeGoRouteFromEmail(raw: unknown): { fromEmail: string; usedWebmailFallback: boolean } {
+  const cleaned = sanitizeHeaderLine(raw || '', 200);
+  if (!cleaned) return { fromEmail: 'Go Route <onboarding@resend.dev>', usedWebmailFallback: false };
+  const angleMatch = cleaned.match(/<([^<>]+)>/);
+  const candidate = (angleMatch ? angleMatch[1] : cleaned).trim();
+  if (!isValidEmailAddress(candidate)) {
+    return { fromEmail: 'Go Route <onboarding@resend.dev>', usedWebmailFallback: false };
+  }
+  const domain = candidate.split('@')[1]?.toLowerCase() || '';
+  if (FREE_WEBMAIL_DOMAINS.has(domain)) {
+    return { fromEmail: 'Go Route <onboarding@resend.dev>', usedWebmailFallback: true };
+  }
+  return { fromEmail: `Go Route <${candidate}>`, usedWebmailFallback: false };
+}
+
 function getResendConfig() {
   const apiKey = String(process.env.RESEND_API_KEY || '').trim();
-  const fromEmail =
-    sanitizeHeaderLine(process.env.RESEND_FROM_EMAIL || '', 200) ||
-    'Go Route <onboarding@resend.dev>';
+  const { fromEmail, usedWebmailFallback } = normalizeGoRouteFromEmail(process.env.RESEND_FROM_EMAIL);
+  const domMatch = fromEmail.match(/@([^>\s]+)>?$/);
+  const fromDomain = (domMatch ? domMatch[1] : 'resend.dev').toLowerCase();
+  const isSandboxSender = fromDomain === 'resend.dev';
   const rawAdminEmail = String(process.env.RESEND_ADMIN_EMAIL || '').trim();
   const adminEmail = isValidEmailAddress(rawAdminEmail) ? rawAdminEmail : '';
   return {
     enabled: Boolean(apiKey),
     apiKey,
     fromEmail,
+    isSandboxSender,
+    usedWebmailFallback,
     adminEmail,
   };
+}
+
+function formatResendError(routeLabel: string, error: { name?: string; statusCode?: number | null; message?: string } | null | undefined, fallback: string): string {
+  const code = error?.statusCode ?? 0;
+  const msg = String(error?.message || '').trim();
+  console.error(`[Resend] ${routeLabel} failed (${code} ${error?.name || 'error'}): ${msg}`);
+  if (/only send testing emails to your own email/i.test(msg)) {
+    return 'Resend is in testing mode (onboarding@resend.dev). Verify a custom domain in Resend to send emails to other passengers, or test with your Resend account email.';
+  }
+  if (/domain is not verified|not verified|cannot send from/i.test(msg)) {
+    return 'Your RESEND_FROM_EMAIL domain is not verified in Resend yet. Verify that domain in your Resend dashboard or use onboarding@resend.dev for testing.';
+  }
+  if (/api key is invalid|unauthorized/i.test(msg) || code === 401) {
+    return 'RESEND_API_KEY appears invalid or expired. Check your secret in AI Studio Settings.';
+  }
+  if (/rate limit|too many requests/i.test(msg) || code === 429) {
+    return 'Resend rate limit reached. Please wait a minute and try again.';
+  }
+  return fallback;
 }
 
 function buildGoRouteEmailFrame(title: string, bodyHtml: string): string {
@@ -764,6 +824,8 @@ async function bootstrap() {
       provider: 'resend',
       enabled: cfg.enabled,
       fromConfigured: Boolean(cfg.fromEmail),
+      isSandboxSender: cfg.isSandboxSender,
+      usedWebmailFallback: cfg.usedWebmailFallback,
       adminAlertsConfigured: Boolean(cfg.adminEmail),
     });
   });
@@ -847,7 +909,7 @@ async function bootstrap() {
             }
           </table>
           <p style="margin:0;font-size:13px;color:#5c6b7a;line-height:1.5;">
-            Keep Ticket ID <strong>${escapeEmailHtml(bookingId)}</strong> handy to sign in on Go Route for live bus tracking, extra-time requests, and emergency assistance.
+            Thank you for choosing Go Route! Keep Ticket ID <strong>${escapeEmailHtml(bookingId)}</strong> handy to sign in for live bus tracking, extra-time requests, and emergency assistance.
           </p>
         `
       );
@@ -873,7 +935,10 @@ async function bootstrap() {
       });
 
       if (error) {
-        res.status(502).json({ sent: false, error: 'Unable to send booking confirmation email.' });
+        res.status(502).json({
+          sent: false,
+          error: formatResendError('booking-confirmation', error, 'Unable to send booking confirmation email.'),
+        });
         return;
       }
 
@@ -881,6 +946,391 @@ async function bootstrap() {
       res.json({ sent: true, id: data?.id || null });
     } catch {
       res.status(500).json({ sent: false, error: 'Failed to process booking email request.' });
+    }
+  });
+
+  app.post('/api/email/welcome', async (req: Request, res: Response) => {
+    try {
+      const cfg = getResendConfig();
+      if (!cfg.enabled) {
+        res.status(503).json({
+          sent: false,
+          error: 'Email service is not configured yet (set RESEND_API_KEY in .env).',
+        });
+        return;
+      }
+      const ipKey = `welcome:${getClientIpKey(req)}`;
+      if (!checkEmailRateLimit(ipKey, 5, 60_000)) {
+        res.status(429).json({ sent: false, error: 'Too many welcome email requests. Please wait a minute.' });
+        return;
+      }
+
+      const body = (req.body || {}) as Record<string, unknown>;
+      const email = String(body.email || '').trim().toLowerCase();
+      const name = sanitizeHeaderLine(body.name || 'Passenger', 120);
+      const referenceId = String(body.referenceId || '').trim().toUpperCase();
+      const safeRef = referenceId && isSafeExternalId(referenceId) ? referenceId : '';
+
+      if (!isValidEmailAddress(email)) {
+        res.status(400).json({ sent: false, error: 'Invalid passenger email address.' });
+        return;
+      }
+
+      const now = Date.now();
+      pruneSentCache(sentWelcomeEmails);
+      if (sentWelcomeEmails.has(email)) {
+        res.json({ sent: true, duplicate: true });
+        return;
+      }
+
+      const resend = new Resend(cfg.apiKey);
+      const html = buildGoRouteEmailFrame(
+        'Welcome to Go Route',
+        `
+          <p style="margin:0 0 14px;font-size:14px;line-height:1.55;">
+            Hello ${escapeEmailHtml(name)}, welcome aboard <strong>Go Route</strong>! We're glad to have you travelling with us.
+          </p>
+          <p style="margin:0 0 12px;font-size:13.5px;line-height:1.55;color:#334155;">
+            With Go Route you can:
+          </p>
+          <ul style="margin:0 0 16px;padding-left:18px;font-size:13.5px;line-height:1.65;color:#334155;">
+            <li>Track your bus live with stop-by-stop route timelines</li>
+            <li>Book seats safely online with instant confirmation</li>
+            <li>Send extra-time requests or urgent alerts straight to onboard staff</li>
+            <li>Share ratings and trip feedback anytime</li>
+          </ul>
+          ${
+            safeRef
+              ? `<p style="margin:0 0 12px;font-size:13px;color:#5c6b7a;">Your latest ticket reference: <strong style="font-family:monospace;color:#17365d;">${escapeEmailHtml(safeRef)}</strong></p>`
+              : ''
+          }
+          <p style="margin:0;font-size:13px;color:#5c6b7a;">
+            Safe travels,<br/><strong>The Go Route Team</strong>
+          </p>
+        `
+      );
+      const text = [
+        `Welcome to Go Route, ${name}!`,
+        'Track buses live, book seats online, request extra time, and share feedback anytime.',
+        safeRef ? `Latest Ticket Reference: ${safeRef}` : '',
+        'Safe travels — Go Route',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const { data, error } = await resend.emails.send({
+        from: cfg.fromEmail,
+        to: [email],
+        subject: 'Welcome to Go Route!',
+        html,
+        text,
+      });
+
+      if (error) {
+        res.status(502).json({
+          sent: false,
+          error: formatResendError('welcome', error, 'Unable to send welcome email.'),
+        });
+        return;
+      }
+
+      sentWelcomeEmails.set(email, now);
+      res.json({ sent: true, id: data?.id || null });
+    } catch {
+      res.status(500).json({ sent: false, error: 'Failed to process welcome email request.' });
+    }
+  });
+
+  app.post('/api/email/booking-cancellation', async (req: Request, res: Response) => {
+    try {
+      const cfg = getResendConfig();
+      if (!cfg.enabled) {
+        res.status(503).json({
+          sent: false,
+          error: 'Email service is not configured yet (set RESEND_API_KEY in .env).',
+        });
+        return;
+      }
+      const ipKey = `cancel:${getClientIpKey(req)}`;
+      if (!checkEmailRateLimit(ipKey, 6, 60_000)) {
+        res.status(429).json({ sent: false, error: 'Too many cancellation email requests. Please try again shortly.' });
+        return;
+      }
+
+      const body = (req.body || {}) as Record<string, unknown>;
+      const passengerEmail = String(body.passengerEmail || '').trim();
+      const bookingId = String(body.bookingId || '').trim().toUpperCase();
+      const busNumber = sanitizeHeaderLine(body.busNumber, 32);
+      const travelDate = String(body.travelDate || '').trim();
+      const boardingStop = sanitizeHeaderLine(body.boardingStop, 120);
+      const dropStop = sanitizeHeaderLine(body.dropStop, 120);
+      const passengerName = sanitizeHeaderLine(body.passengerName || 'Passenger', 120);
+      const paymentId = sanitizeHeaderLine(body.paymentId, 128);
+      const refundStatusRaw = String(body.refundStatus || 'Pending').trim();
+      const refundStatus = ['Refunded', 'Pending', 'None'].includes(refundStatusRaw) ? refundStatusRaw : 'Pending';
+      const reasonRaw = String(body.reason || 'cancelled').trim();
+      const isSeatConflict = reasonRaw === 'seat_conflict';
+      const totalFare = Number(body.totalFare);
+      const seatNumbers = Array.isArray(body.seatNumbers)
+        ? body.seatNumbers
+            .map((s) => String(s || '').trim().toUpperCase())
+            .filter((s) => /^[1-8][A-D]$/.test(s))
+            .slice(0, 8)
+        : [];
+
+      if (
+        !isValidEmailAddress(passengerEmail) ||
+        !isSafeExternalId(bookingId) ||
+        !busNumber ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(travelDate)
+      ) {
+        res.status(400).json({ sent: false, error: 'Invalid booking cancellation email details.' });
+        return;
+      }
+
+      const now = Date.now();
+      pruneSentCache(sentCancellationEmails);
+      if (sentCancellationEmails.has(bookingId)) {
+        res.json({ sent: true, duplicate: true });
+        return;
+      }
+
+      const refundNote =
+        refundStatus === 'Refunded'
+          ? 'Your payment refund has been initiated. It typically reflects within 5–7 business days.'
+          : refundStatus === 'Pending'
+            ? 'Please contact Go Route Support with your payment reference if you need help with your refund.'
+            : 'No payment charge applies to this cancelled reservation.';
+
+      const resend = new Resend(cfg.apiKey);
+      const subject = sanitizeHeaderLine(
+        isSeatConflict
+          ? `Go Route Seat Unavailable & Refund Update — ${bookingId}`
+          : `Go Route Ticket Cancelled — ${bookingId}`
+      );
+      const html = buildGoRouteEmailFrame(
+        isSeatConflict ? 'Booking could not be completed' : 'Your ticket has been cancelled',
+        `
+          <p style="margin:0 0 16px;font-size:14px;line-height:1.5;">
+            Hello ${escapeEmailHtml(passengerName)}, ${
+              isSeatConflict
+                ? 'the seat you selected was booked by another passenger moments before your reservation finished.'
+                : 'your Go Route ticket reservation has been cancelled and your seat(s) have been released.'
+            }
+          </p>
+          <table style="width:100%;border-collapse:collapse;font-size:13px;margin-bottom:16px;">
+            <tr><td style="padding:8px 0;color:#5c6b7a;border-bottom:1px solid #edf2f7;">Reference ID</td><td style="padding:8px 0;font-weight:700;text-align:right;border-bottom:1px solid #edf2f7;font-family:monospace;">${escapeEmailHtml(bookingId)}</td></tr>
+            <tr><td style="padding:8px 0;color:#5c6b7a;border-bottom:1px solid #edf2f7;">Bus Number</td><td style="padding:8px 0;font-weight:600;text-align:right;border-bottom:1px solid #edf2f7;">${escapeEmailHtml(busNumber)}</td></tr>
+            <tr><td style="padding:8px 0;color:#5c6b7a;border-bottom:1px solid #edf2f7;">Travel Date</td><td style="padding:8px 0;font-weight:600;text-align:right;border-bottom:1px solid #edf2f7;">${escapeEmailHtml(travelDate)}</td></tr>
+            ${
+              boardingStop && dropStop
+                ? `<tr><td style="padding:8px 0;color:#5c6b7a;border-bottom:1px solid #edf2f7;">Route</td><td style="padding:8px 0;font-weight:600;text-align:right;border-bottom:1px solid #edf2f7;">${escapeEmailHtml(boardingStop)} → ${escapeEmailHtml(dropStop)}</td></tr>`
+                : ''
+            }
+            ${
+              seatNumbers.length
+                ? `<tr><td style="padding:8px 0;color:#5c6b7a;border-bottom:1px solid #edf2f7;">Seat(s)</td><td style="padding:8px 0;font-weight:700;text-align:right;border-bottom:1px solid #edf2f7;font-family:monospace;">${escapeEmailHtml(seatNumbers.join(', '))}</td></tr>`
+                : ''
+            }
+            ${
+              Number.isFinite(totalFare) && totalFare > 0
+                ? `<tr><td style="padding:8px 0;color:#5c6b7a;border-bottom:1px solid #edf2f7;">Fare Amount</td><td style="padding:8px 0;font-weight:700;text-align:right;border-bottom:1px solid #edf2f7;">₹${escapeEmailHtml(Math.round(totalFare))}</td></tr>`
+                : ''
+            }
+            <tr><td style="padding:8px 0;color:#5c6b7a;${paymentId ? 'border-bottom:1px solid #edf2f7;' : ''}">Refund Status</td><td style="padding:8px 0;font-weight:700;text-align:right;color:${refundStatus === 'Refunded' ? '#0f766e' : '#9a3412'};${paymentId ? 'border-bottom:1px solid #edf2f7;' : ''}">${escapeEmailHtml(refundStatus)}</td></tr>
+            ${
+              paymentId
+                ? `<tr><td style="padding:8px 0;color:#5c6b7a;">Payment Reference</td><td style="padding:8px 0;text-align:right;font-family:monospace;">${escapeEmailHtml(paymentId)}</td></tr>`
+                : ''
+            }
+          </table>
+          <p style="margin:0 0 12px;font-size:13px;color:#334155;line-height:1.5;">
+            ${escapeEmailHtml(refundNote)}
+          </p>
+          <p style="margin:0;font-size:13px;color:#5c6b7a;">
+            Thank you for using Go Route — we hope to welcome you onboard again soon.
+          </p>
+        `
+      );
+      const text = [
+        `Go Route — ${isSeatConflict ? 'Seat Unavailable / Refund Update' : 'Ticket Cancelled'}`,
+        `Reference ID: ${bookingId}`,
+        `Bus: ${busNumber}`,
+        `Date: ${travelDate}`,
+        boardingStop && dropStop ? `Route: ${boardingStop} -> ${dropStop}` : '',
+        seatNumbers.length ? `Seats: ${seatNumbers.join(', ')}` : '',
+        `Refund Status: ${refundStatus}`,
+        paymentId ? `Payment Ref: ${paymentId}` : '',
+        refundNote,
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const { data, error } = await resend.emails.send({
+        from: cfg.fromEmail,
+        to: [passengerEmail],
+        subject,
+        html,
+        text,
+      });
+
+      if (error) {
+        res.status(502).json({
+          sent: false,
+          error: formatResendError('booking-cancellation', error, 'Unable to send cancellation email.'),
+        });
+        return;
+      }
+
+      sentCancellationEmails.set(bookingId, now);
+      res.json({ sent: true, id: data?.id || null });
+    } catch {
+      res.status(500).json({ sent: false, error: 'Failed to process cancellation email request.' });
+    }
+  });
+
+  app.post('/api/email/thank-you', async (req: Request, res: Response) => {
+    try {
+      const cfg = getResendConfig();
+      if (!cfg.enabled) {
+        res.status(503).json({
+          sent: false,
+          error: 'Email service is not configured yet (set RESEND_API_KEY in .env).',
+        });
+        return;
+      }
+      const ipKey = `thankyou:${getClientIpKey(req)}`;
+      if (!checkEmailRateLimit(ipKey, 5, 60_000)) {
+        res.status(429).json({ sent: false, error: 'Too many requests. Please wait a minute.' });
+        return;
+      }
+
+      const body = (req.body || {}) as Record<string, unknown>;
+      const email = String(body.email || '').trim().toLowerCase();
+      const name = sanitizeHeaderLine(body.name || 'Passenger', 120);
+      const referenceId = String(body.referenceId || '').trim().toUpperCase();
+      const safeRef = referenceId && isSafeExternalId(referenceId) ? referenceId : '';
+      const reasonRaw = String(body.reason || 'feedback').trim();
+      const reason = ['feedback', 'booking', 'contact', 'trip'].includes(reasonRaw) ? reasonRaw : 'feedback';
+      const category = sanitizeHeaderLine(body.category || '', 80);
+      const ratingNum = Number(body.rating);
+      const rating = Number.isInteger(ratingNum) && ratingNum >= 1 && ratingNum <= 5 ? ratingNum : 0;
+
+      if (!isValidEmailAddress(email)) {
+        res.status(400).json({ sent: false, error: 'Invalid email address.' });
+        return;
+      }
+
+      const dedupeKey = `${reason}:${safeRef || email}`;
+      const now = Date.now();
+      pruneSentCache(sentThankYouEmails);
+      if (sentThankYouEmails.has(dedupeKey)) {
+        res.json({ sent: true, duplicate: true });
+        return;
+      }
+
+      const copyByReason: Record<string, { subject: string; title: string; line: string }> = {
+        feedback: {
+          subject: 'Thank You for Your Feedback — Go Route',
+          title: 'Thank you for your feedback!',
+          line: 'We truly appreciate you taking a moment to share your experience with Go Route. Your feedback helps us make bus tracking and booking better for every passenger.',
+        },
+        booking: {
+          subject: 'Thank You for Choosing Go Route',
+          title: 'Thank you for booking with us!',
+          line: 'We appreciate you choosing Go Route for your journey. Have a comfortable and safe trip!',
+        },
+        contact: {
+          subject: 'Thank You for Contacting Go Route',
+          title: 'Thank you for reaching out!',
+          line: 'Our support team has received your message and appreciates you getting in touch with Go Route.',
+        },
+        trip: {
+          subject: 'Thank You for Travelling with Go Route',
+          title: 'Thank you for travelling with us!',
+          line: 'We hope you had a smooth and comfortable journey. We look forward to seeing you onboard Go Route again soon.',
+        },
+      };
+      const copy = copyByReason[reason];
+
+      const resend = new Resend(cfg.apiKey);
+      const html = buildGoRouteEmailFrame(
+        copy.title,
+        `
+          <p style="margin:0 0 14px;font-size:14px;line-height:1.55;">
+            Hello ${escapeEmailHtml(name)},
+          </p>
+          <p style="margin:0 0 16px;font-size:14px;line-height:1.55;color:#334155;">
+            ${escapeEmailHtml(copy.line)}
+          </p>
+          ${
+            rating || category || safeRef
+              ? `
+                <table style="width:100%;border-collapse:collapse;font-size:13px;margin-bottom:16px;">
+                  ${safeRef ? `<tr><td style="padding:7px 0;color:#5c6b7a;border-bottom:1px solid #edf2f7;">Reference ID</td><td style="padding:7px 0;font-weight:700;text-align:right;border-bottom:1px solid #edf2f7;font-family:monospace;">${escapeEmailHtml(safeRef)}</td></tr>` : ''}
+                  ${rating ? `<tr><td style="padding:7px 0;color:#5c6b7a;border-bottom:1px solid #edf2f7;">Your Rating</td><td style="padding:7px 0;font-weight:700;text-align:right;border-bottom:1px solid #edf2f7;color:#d97706;">${'★'.repeat(rating)}${'☆'.repeat(5 - rating)} (${rating}/5)</td></tr>` : ''}
+                  ${category ? `<tr><td style="padding:7px 0;color:#5c6b7a;">Category</td><td style="padding:7px 0;font-weight:600;text-align:right;">${escapeEmailHtml(category)}</td></tr>` : ''}
+                </table>
+              `
+              : ''
+          }
+          <p style="margin:0;font-size:13px;color:#5c6b7a;">
+            Warm regards,<br/><strong>Go Route</strong>
+          </p>
+        `
+      );
+      const text = [
+        `Hello ${name},`,
+        copy.line,
+        safeRef ? `Reference ID: ${safeRef}` : '',
+        rating ? `Rating: ${rating}/5` : '',
+        category ? `Category: ${category}` : '',
+        'Warm regards, Go Route',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const { data, error } = await resend.emails.send({
+        from: cfg.fromEmail,
+        to: [email],
+        subject: sanitizeHeaderLine(copy.subject),
+        html,
+        text,
+      });
+
+      if (reason === 'feedback' && cfg.adminEmail) {
+        const adminHtml = buildGoRouteEmailFrame(
+          'New passenger feedback received',
+          `
+            ${safeRef ? `<p style="margin:0 0 8px;font-size:14px;">Reference: <strong style="font-family:monospace;">${escapeEmailHtml(safeRef)}</strong></p>` : ''}
+            <p style="margin:0 0 6px;font-size:13px;">From: ${escapeEmailHtml(name)} (${escapeEmailHtml(email)})</p>
+            ${rating ? `<p style="margin:0 0 6px;font-size:13px;">Rating: <strong>${rating}/5</strong></p>` : ''}
+            ${category ? `<p style="margin:0;font-size:13px;">Category: ${escapeEmailHtml(category)}</p>` : ''}
+          `
+        );
+        resend.emails
+          .send({
+            from: cfg.fromEmail,
+            to: [cfg.adminEmail],
+            subject: sanitizeHeaderLine(`Go Route Admin: Feedback${rating ? ` (${rating}/5)` : ''}${safeRef ? ` — ${safeRef}` : ''}`),
+            html: adminHtml,
+            text: `New Go Route feedback${safeRef ? ` ${safeRef}` : ''} from ${name} (${email})${rating ? ` — ${rating}/5` : ''}${category ? ` (${category})` : ''}.`,
+          })
+          .catch(() => {});
+      }
+
+      if (error) {
+        res.status(502).json({
+          sent: false,
+          error: formatResendError('thank-you', error, 'Unable to send thank-you email.'),
+        });
+        return;
+      }
+
+      sentThankYouEmails.set(dedupeKey, now);
+      res.json({ sent: true, id: data?.id || null });
+    } catch {
+      res.status(500).json({ sent: false, error: 'Failed to process thank-you email request.' });
     }
   });
 
@@ -956,7 +1406,10 @@ async function bootstrap() {
       }
 
       if (error) {
-        res.status(502).json({ sent: false, error: 'Unable to send acknowledgement email.' });
+        res.status(502).json({
+          sent: false,
+          error: formatResendError('contact-confirmation', error, 'Unable to send acknowledgement email.'),
+        });
         return;
       }
 
