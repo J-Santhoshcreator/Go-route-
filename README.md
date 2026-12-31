@@ -40,7 +40,7 @@
 | **Resend Email** | Server-templated **Go Route** emails for ticket booking receipts (`POST /api/email/booking-confirmation`), support acknowledgements (`POST /api/email/contact-confirmation`), and urgent admin emergency alerts (`POST /api/email/emergency-alert`) | Server-side `.env` (`RESEND_API_KEY`, `RESEND_FROM_EMAIL`, `RESEND_ADMIN_EMAIL`) |
 | **Leaflet + OpenStreetMap** | Interactive live bus location maps with offline/fallback rendering | Loaded in `index.html` |
 | **Browser Camera & Geolocation** | Onboard QR code scanning for passengers and live GPS updates from staff devices | Browser permissions (`metadata.json`) |
-| **Bootstrap 5 + Custom CSS** | Responsive mobile-first layout and design-token system across all three portals | `css/` & CDN links in HTML portals |
+| **Bootstrap 5 + Custom CSS** | Responsive mobile-first layout and page-by-page design-token CSS across all three portals | `style/` & CDN links in `template/` and portal shells |
 
 ---
 
@@ -148,13 +148,42 @@ python3 -m unittest discover -s tests -v
 
 ```text
 goroute/
-├── index.html                           # Passenger portal entry & templates
-├── staff.html                           # Staff portal entry & templates
-├── admin.html                           # Admin portal entry & templates
-├── server.ts                            # Express + Vite server (Razorpay & Resend APIs)
+├── index.html                           # Passenger portal shell
+├── staff.html                           # Staff portal shell
+├── admin.html                           # Admin portal shell
+├── template/                            # Semantic HTML5 page-by-page templates
+│   ├── passenger/                       # 11 passenger pages (lookup, bus-overview, live-location, extra-time, request-status, emergency, book-ticket, contact, feedback, privacy, not-found)
+│   ├── staff/                           # 6 staff pages (login, dashboard, extra-time-inbox, emergencies-inbox, verification, profile)
+│   └── admin/                           # 11 admin pages (login, dashboard, database, buses, drivers, conductors, routes, qr-codes, assignments, bookings, messages)
+├── style/                               # Modular CSS3 split by core & page
+│   ├── core/                            # tokens.css, base.css, components.css
+│   ├── passenger/                       # layout.css, lookup.css, bus-overview.css, live-location.css, requests-emergency.css, booking.css, feedback-404.css
+│   ├── staff/                           # layout.css, dashboard.css, inbox.css
+│   └── admin/                           # layout.css, dashboard.css, management.css
+├── script/                              # Vanilla ES6+ JavaScript split by core & page
+│   ├── main.js                          # SPA/MPA hash router & portal bootstrap
+│   ├── core/                            # config.js, firebase.js, store.js, api.js, realtime.js, payments.js, email.js, ai-auto-locate.js, ui.js, icons.js, utils.js, demo-data.js
+│   └── pages/
+│       ├── login.js                     # Unified Passenger / Staff / Admin sign-in card
+│       ├── passenger/                   # 12 page modules + shared.js + index.js
+│       ├── staff/                       # 6 page modules + shared.js + index.js
+│       └── admin/                       # 11 page modules + shared.js + index.js
+├── app/                                 # Optional Python Flask + Socket.IO backend (modularized by portal & feature)
+│   ├── __init__.py                      # Application factory (create_app, socketio)
+│   ├── config.py                        # Paths, allowed prefixes, Firebase/Flask settings
+│   ├── main.py                          # Python entry point
+│   ├── models/schemas.py                # Validation & normalization helpers
+│   ├── services/                        # auth_service.py, bus_summary_service.py, location_service.py, extra_time_service.py, bus_service.py
+│   └── routes/
+│       ├── __init__.py                  # Registers pages_bp, api_bp & Socket.IO handlers
+│       ├── sockets.py                   # Socket.IO room join/leave events
+│       ├── pages/                       # __init__.py, passenger_pages.py, staff_pages.py, admin_pages.py, assets.py
+│       └── api/                         # __init__.py, health.py, buses.py, locations.py, extra_time.py
+├── tests/                               # Python route & schema unit tests
+├── server.ts                            # Express + Vite server (Razorpay, Resend & AI proxy APIs)
 ├── package.json                         # Dependencies & npm scripts
-├── vite.config.js                       # Vite configuration
-├── eslint.config.mjs                    # ESLint configuration
+├── vite.config.js                       # Vite MPA build configuration
+├── eslint.config.mjs                    # ESLint configuration (script/**/*.js & firestore.rules)
 ├── .gitignore                           # Excludes secrets, configs & build outputs
 ├── .env.example                         # Blank environment variable template
 ├── firebase-applet-config.example.json  # Blank Firebase config template
@@ -162,9 +191,5 @@ goroute/
 ├── firestore.rules                      # Cloud Firestore security rules
 ├── firestore.rules.test.js              # Security rules test suite
 ├── security_spec.md                     # Firestore security specification
-├── css/                                 # Modular CSS design system
-├── js/                                  # Client modules (Firebase, API, payments, email, pages)
-├── public/                              # Static public assets
-├── app/                                 # Optional Python Flask backend
-└── tests/                               # Python route tests
+└── public/                              # Static public assets
 ```

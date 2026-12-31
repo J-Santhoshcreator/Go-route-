@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Book Bus Ticket — Go Route Passenger Portal</title>
+    <meta
+      name="description"
+      content="Select your bus, pick available seats with real-time concurrency locking, and pay securely via Razorpay or UPI."
+    />
+    <meta name="theme-color" content="#17365D" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link
+      href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css"
+      rel="stylesheet"
+      integrity="sha384-QWTKZyjpPEjISv5WaRU9OFeRpok6YctnYmDr5pNlyT2bRjXh0JMhjY6hW+ALEwIH"
+      crossorigin="anonymous"
+    />
+    <link rel="stylesheet" href="/style/core/tokens.css" />
+    <link rel="stylesheet" href="/style/core/base.css" />
+    <link rel="stylesheet" href="/style/core/components.css" />
+    <link rel="stylesheet" href="/style/passenger/layout.css" />
+    <link rel="stylesheet" href="/style/passenger/booking.css" />
+  </head>
+  <body data-portal="passenger" data-default-hash="#/book">
+    <a class="skip-link" href="#app-main">Skip to main content</a>
+    <div id="offline-banner" class="offline-banner" role="status" aria-live="polite" hidden></div>
+
+    <div id="app">
+      <div class="p-shell">
+        <header class="p-header">
+          <div class="p-header__inner">
+            <a class="brand" href="#/">
+              <span class="brand__mark" aria-hidden="true">GR</span>
+              <span>Go Route</span>
+            </a>
+            <nav class="p-header__nav" aria-label="Passenger primary navigation">
+              <a href="/template/passenger/lookup.html" class="p-header__link">Find Bus</a>
+              <a href="/template/passenger/book-ticket.html" class="p-header__link is-active">Book Ticket</a>
+              <a href="/template/passenger/contact.html" class="p-header__link">Contact</a>
+              <a href="/template/passenger/privacy.html" class="p-header__link hide-xs">Privacy</a>
+            </nav>
+          </div>
+        </header>
+
+        <main id="app-main" class="p-main p-main--no-bnav">
+          <section class="stack-lg" aria-labelledby="book-heading">
+            <header class="bk-hero card">
+              <div>
+                <h1 id="book-heading" class="bk-hero__title">Book Bus Ticket Online</h1>
+                <p class="bk-hero__sub">
+                  Choose your route, reserve seats with real-time seat lock protection, and complete Razorpay payment.
+                </p>
+              </div>
+              <figure class="bk-hero__badge">
+                <figcaption class="text-xs text-muted">Instant Ticket Confirmation</figcaption>
+              </figure>
+            </header>
+
+            <section class="bk-grid" aria-label="Seat selection and fare checkout">
+              <article class="card stack-md">
+                <header class="card__header">
+                  <h2 class="card__title">1. Select Bus &amp; Seats</h2>
+                  <span class="badge badge--success">Live Availability</span>
+                </header>
+                <div class="bk-bus-pills" role="list" aria-label="Available buses">
+                  <p class="text-sm text-muted">Loading active buses and real-time seat map...</p>
+                </div>
+              </article>
+
+              <aside class="card stack-md" aria-label="Passenger details and checkout summary">
+                <header class="card__header">
+                  <h2 class="card__title">2. Passenger &amp; Fare Summary</h2>
+                </header>
+                <form class="stack-md" novalidate>
+                  <fieldset class="stack-sm">
+                    <legend class="visually-hidden">Passenger Information</legend>
+                    <div class="form-field">
+                      <label for="tpl-bk-name" class="form-label">Full Name</label>
+                      <input id="tpl-bk-name" class="input" type="text" placeholder="Enter passenger name" required />
+                    </div>
+                    <div class="form-field">
+                      <label for="tpl-bk-phone" class="form-label">Mobile Number</label>
+                      <input id="tpl-bk-phone" class="input" type="tel" placeholder="10-digit mobile number" required />
+                    </div>
+                  </fieldset>
+                  <dl class="kv-list">
+                    <div>
+                      <dt class="kv-item__label">Base Seat Fare</dt>
+                      <dd class="kv-item__value tabular">Calculated per route</dd>
+                    </div>
+                  </dl>
+                  <button type="submit" class="btn btn--primary btn--lg btn--block">Proceed to Payment</button>
+                </form>
+              </aside>
+            </section>
+          </section>
+        </main>
+
+        <footer class="p-footer">
+          <div class="p-footer__inner p-footer__inner--credit">
+            <small class="p-footer__credit">Developed by <strong class="p-footer__developer">Santhosh J</strong></small>
+          </div>
+        </footer>
+      </div>
+    </div>
+
+    <div id="modal-root" aria-live="polite"></div>
+    <div id="toast-root" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+    <div id="fullscreen-loader" class="fullscreen-loader" role="alert" aria-busy="true" hidden>
+      <div class="fullscreen-loader__panel">
+        <span class="spinner spinner--lg" aria-hidden="true"></span>
+        <p id="fullscreen-loader-text" class="fullscreen-loader__text">Preparing ticket booking...</p>
+      </div>
+    </div>
+
+    <script type="module" src="/script/main.js"></script>
+  </body>
+</html>

@@ -1,0 +1,275 @@
+/* GoRoute Passenger Bus Overview Page (Header Banner, Moving Bus Track & Assigned Crew) */
+
+.p-bus-header {
+  background: var(--color-navy);
+  color: var(--color-white);
+  border-radius: var(--radius-lg);
+  padding: var(--space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.p-bus-header__top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.p-bus-number {
+  font-family: var(--font-mono);
+  font-size: clamp(1.35rem, 3vw, 1.75rem);
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.p-bus-route-headline {
+  font-size: var(--text-base);
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.92);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.p-bus-header__meta {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.p-bus-stat-label {
+  font-size: var(--text-xs);
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.p-bus-stat-value {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--color-white);
+  margin-top: 2px;
+}
+
+.p-badge-light {
+  background: rgba(255, 255, 255, 0.16);
+  color: var(--color-white);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.p-bus-grid {
+  display: grid;
+  grid-template-columns: 1.1fr 0.9fr;
+  gap: var(--space-4);
+  margin-top: var(--space-4);
+  align-items: start;
+}
+
+/* Smooth Professional Bus Movement Animation */
+.bus-track-card {
+  background: var(--color-white);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-4) var(--space-5);
+  margin-top: var(--space-4);
+}
+
+.bus-track__meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  margin-bottom: var(--space-3);
+}
+
+.bus-track {
+  position: relative;
+  height: 54px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+
+.bus-track__road {
+  position: relative;
+  height: 3px;
+  width: 100%;
+  background: #cbd5df;
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.bus-track__road::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image: repeating-linear-gradient(
+    90deg,
+    #8fa0b2 0 12px,
+    transparent 12px 24px
+  );
+  animation: gr-road-scroll 2.8s linear infinite;
+}
+
+.bus-track__stops {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 8px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  pointer-events: none;
+}
+
+.bus-track__stop-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--color-white);
+  border: 2px solid var(--color-navy);
+}
+
+.bus-track__lane {
+  position: absolute;
+  left: 0;
+  right: 74px;
+  bottom: 5px;
+  height: 34px;
+  pointer-events: none;
+  animation: gr-bus-travel 12s cubic-bezier(0.42, 0, 0.58, 1) infinite;
+  will-change: transform;
+}
+
+.bus-track__lane.is-stationary {
+  animation: none;
+  transform: translateX(18%);
+}
+
+.bus-track__vehicle {
+  width: 74px;
+  height: 34px;
+}
+
+.bus-track__wheel {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: gr-wheel-spin 0.9s linear infinite;
+}
+
+.bus-track__lane.is-stationary .bus-track__wheel {
+  animation: none;
+}
+
+@keyframes gr-bus-travel {
+  0% {
+    transform: translateX(0%);
+  }
+  42% {
+    transform: translateX(48%);
+  }
+  52% {
+    transform: translateX(48%);
+  }
+  92% {
+    transform: translateX(100%);
+  }
+  100% {
+    transform: translateX(0%);
+  }
+}
+
+@keyframes gr-road-scroll {
+  from { transform: translateX(0); }
+  to { transform: translateX(-24px); }
+}
+
+@keyframes gr-wheel-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bus-track__lane {
+    animation: none;
+    transform: translateX(45%);
+  }
+  .bus-track__road::after,
+  .bus-track__wheel {
+    animation: none;
+  }
+}
+
+/* Key Stops Preview */
+.stops-preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-sm);
+  color: var(--color-text);
+}
+
+.stops-preview__sep {
+  color: var(--color-text-secondary);
+}
+
+/* Staff item row on Passenger Bus Home */
+.staff-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.staff-row:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+.staff-row:first-child {
+  padding-top: 0;
+}
+
+.staff-row__role {
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+}
+
+.staff-row__name {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+@media (max-width: 820px) {
+  .p-bus-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .p-bus-header {
+    padding: var(--space-4);
+  }
+
+  .p-bus-header__meta {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+@media (max-width: 380px) {
+  .p-bus-header__meta {
+    grid-template-columns: 1fr;
+  }
+}

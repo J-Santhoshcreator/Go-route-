@@ -28,6 +28,17 @@ class TestGoRouteRoutes(unittest.TestCase):
         self.app = create_app()
         self.client = self.app.test_client()
 
+    def test_service_facade_exports(self):
+        from app.services.bus_service import (
+            fetch_public_bus_summary,
+            record_bus_location,
+            update_extra_time_request_status,
+        )
+
+        self.assertTrue(callable(fetch_public_bus_summary))
+        self.assertTrue(callable(record_bus_location))
+        self.assertTrue(callable(update_extra_time_request_status))
+
     def test_health_endpoint(self):
         response = self.client.get("/api/health")
         self.assertEqual(response.status_code, 200)
@@ -37,6 +48,19 @@ class TestGoRouteRoutes(unittest.TestCase):
     def test_protected_location_requires_auth(self):
         response = self.client.post("/api/locations", json={"busNumber": "TN01N102", "lat": 13.08, "lng": 80.27})
         self.assertEqual(response.status_code, 401)
+
+    def test_per_page_template_routes(self):
+        for route in (
+            "/template/passenger/lookup.html",
+            "/template/passenger/book-ticket.html",
+            "/template/staff/dashboard.html",
+            "/template/admin/dashboard.html",
+        ):
+            response = self.client.get(route)
+            self.assertEqual(response.status_code, 200)
+
+        missing = self.client.get("/template/passenger/does-not-exist.html")
+        self.assertEqual(missing.status_code, 404)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Contact Support — Go Route Passenger Portal</title>
+    <meta
+      name="description"
+      content="Reach the Go Route transit support desk for bus-lookup questions, extra-time assistance, or operator inquiries."
+    />
+    <meta name="theme-color" content="#17365D" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link
+      href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css"
+      rel="stylesheet"
+      integrity="sha384-QWTKZyjpPEjISv5WaRU9OFeRpok6YctnYmDr5pNlyT2bRjXh0JMhjY6hW+ALEwIH"
+      crossorigin="anonymous"
+    />
+    <link rel="stylesheet" href="/style/core/tokens.css" />
+    <link rel="stylesheet" href="/style/core/base.css" />
+    <link rel="stylesheet" href="/style/core/components.css" />
+    <link rel="stylesheet" href="/style/passenger/layout.css" />
+    <link rel="stylesheet" href="/style/passenger/bus-overview.css" />
+  </head>
+  <body data-portal="passenger" data-default-hash="#/contact">
+    <a class="skip-link" href="#app-main">Skip to main content</a>
+    <div id="offline-banner" class="offline-banner" role="status" aria-live="polite" hidden></div>
+
+    <div id="app">
+      <div class="p-shell">
+        <header class="p-header">
+          <div class="p-header__inner">
+            <a class="brand" href="#/">
+              <span class="brand__mark" aria-hidden="true">GR</span>
+              <span>Go Route</span>
+            </a>
+            <nav class="p-header__nav" aria-label="Passenger primary navigation">
+              <a href="/template/passenger/lookup.html" class="p-header__link">Find Bus</a>
+              <a href="/template/passenger/book-ticket.html" class="p-header__link">Book Ticket</a>
+              <a href="/template/passenger/contact.html" class="p-header__link is-active">Contact</a>
+              <a href="/template/passenger/privacy.html" class="p-header__link hide-xs">Privacy</a>
+            </nav>
+          </div>
+        </header>
+
+        <main id="app-main" class="p-main p-main--no-bnav">
+          <section class="stack-lg" aria-labelledby="contact-heading">
+            <header>
+              <h1 id="contact-heading">Contact Go Route Support</h1>
+              <p class="text-sm text-muted mt-2">
+                Reach our transit support desk for bus-lookup questions, QR issues, or fleet operator inquiries.
+              </p>
+            </header>
+
+            <div class="p-bus-grid">
+              <aside class="card stack-md" aria-labelledby="channels-heading">
+                <h2 id="channels-heading" class="card__title">Support Channels</h2>
+                <address class="stack-sm">
+                  <dl class="kv-list">
+                    <div>
+                      <dt class="kv-item__label">Email Support</dt>
+                      <dd><a href="mailto:support@goroute.example">support@goroute.example</a></dd>
+                    </div>
+                    <div>
+                      <dt class="kv-item__label">Support Telephone</dt>
+                      <dd class="tabular"><a href="tel:+914425550199">+91 44 2555 0199</a></dd>
+                    </div>
+                    <div>
+                      <dt class="kv-item__label">Desk Hours</dt>
+                      <dd>Mon - Sun, 06:00 - 22:00 IST</dd>
+                    </div>
+                  </dl>
+                </address>
+              </aside>
+
+              <form class="card stack-md" novalidate>
+                <fieldset class="stack-md">
+                  <legend class="card__title">Send a Message</legend>
+                  <div class="form-field">
+                    <label for="tpl-ct-name" class="form-label">Full Name</label>
+                    <input id="tpl-ct-name" name="name" class="input" required />
+                  </div>
+                  <div class="form-field">
+                    <label for="tpl-ct-email" class="form-label">Email Address</label>
+                    <input id="tpl-ct-email" name="email" type="email" class="input" required />
+                  </div>
+                  <div class="form-field">
+                    <label for="tpl-ct-topic" class="form-label">Topic</label>
+                    <select id="tpl-ct-topic" name="topic" class="select">
+                      <option value="Bus Information">Bus Information</option>
+                      <option value="Extra-Time Request">Extra-Time Request</option>
+                      <option value="QR Code Issue">QR Code Issue</option>
+                      <option value="Operator Inquiry">Operator Inquiry</option>
+                      <option value="General Feedback">General Feedback</option>
+                    </select>
+                  </div>
+                  <div class="form-field">
+                    <label for="tpl-ct-msg" class="form-label">Message</label>
+                    <textarea id="tpl-ct-msg" name="message" class="textarea" required></textarea>
+                  </div>
+                </fieldset>
+                <button type="submit" class="btn btn--primary">Send Message</button>
+              </form>
+            </div>
+          </section>
+        </main>
+
+        <footer class="p-footer">
+          <div class="p-footer__inner p-footer__inner--credit">
+            <small class="p-footer__credit">Developed by <strong class="p-footer__developer">Santhosh J</strong></small>
+          </div>
+        </footer>
+      </div>
+    </div>
+
+    <div id="modal-root" aria-live="polite"></div>
+    <div id="toast-root" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+    <div id="fullscreen-loader" class="fullscreen-loader" role="alert" aria-busy="true" hidden>
+      <div class="fullscreen-loader__panel">
+        <span class="spinner spinner--lg" aria-hidden="true"></span>
+        <p id="fullscreen-loader-text" class="fullscreen-loader__text">Sending message...</p>
+      </div>
+    </div>
+
+    <script type="module" src="/script/main.js"></script>
+  </body>
+</html>

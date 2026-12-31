@@ -1,5 +1,6 @@
 import dotenv from 'dotenv';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
@@ -206,8 +207,7 @@ function checkEmailRateLimit(bucketKey: string, maxRequests = 5, windowMs = 60_0
 }
 
 function getClientIpKey(req: Request): string {
-  const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
-  return forwarded || req.ip || 'unknown';
+  return req.ip || req.socket?.remoteAddress || 'unknown';
 }
 
 function escapeEmailHtml(val: unknown): string {
@@ -596,19 +596,30 @@ async function bootstrap() {
     next();
   });
 
-  // Block direct URL navigation to /admin, /admin/*, /admin.html, and sensitive project files
+  // Block direct URL navigation to /admin, /admin/*, /admin.html, traversal tricks, and internal/sensitive files
   app.use((req: Request, res: Response, next) => {
-    const reqPath = req.path || '';
-    const isBlockedAdminPath = /^\/admin(\/|\.html|$)/i.test(reqPath);
+    let decodedPath = req.path || '';
+    try {
+      decodedPath = decodeURIComponent(decodedPath);
+    } catch {
+      res.status(400).type('text/plain').send('400 Bad Request');
+      return;
+    }
+    const normalizedPath = decodedPath.replace(/\\+/g, '/').replace(/\/{2,}/g, '/');
+    const hasDotSegment = normalizedPath.split('/').some((seg) => seg === '..' || seg === '.');
+    const isBlockedAdminPath = /^\/(admin|template\/admin)(\/|\.html|$)/i.test(normalizedPath);
     const isViteDevFirebaseModule =
       !IS_PROD &&
-      reqPath === '/firebase-applet-config.json' &&
+      normalizedPath === '/firebase-applet-config.json' &&
       Object.prototype.hasOwnProperty.call(req.query, 'import');
     const isBlockedSensitiveFile =
       !isViteDevFirebaseModule &&
-      /^\/(\.env|\.git|firebase-applet-config|firestore\.rules|firebase-blueprint|security_spec|server\.ts|package\.json|bun\.lock|eslint\.config|vite\.config)/i.test(
-        reqPath
-      );
+      (hasDotSegment ||
+        /^\/(\.env|\.git|\.aistudio|firebase-applet-config|firestore\.rules|firebase-blueprint|security_spec|walkthrough\.md|README\.md|pyproject\.toml|tsconfig\.json|package\.json|package-lock\.json|bun\.lock|eslint\.config|vite\.config|server\.ts|app(\/|$)|tests(\/|$)|dist(\/|$))/i.test(
+          normalizedPath
+        ) ||
+        /^\/[^/]+\.(md|py|toml|ts|rules|lock|example|bak)$/i.test(normalizedPath));
+
     if (isBlockedAdminPath || isBlockedSensitiveFile) {
       res.setHeader('X-Robots-Tag', 'noindex, nofollow');
       res.setHeader('Cache-Control', 'no-store');
@@ -626,6 +637,24 @@ async function bootstrap() {
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true, mode: IS_PROD ? 'production' : 'development', port: PORT });
   });
+
+  if (!IS_PROD) {
+    app.get('/__local/goroute-reference.pdf', (_req: Request, res: Response) => {
+      const pdfPath = path.resolve(
+        __dirname,
+        '.aistudio/artifacts/brain/9a1b511e-fd2c-4168-b1be-719ffc8aee6c/GoRoute_Project_Reference_Guide.pdf'
+      );
+      if (!fs.existsSync(pdfPath)) {
+        res.status(404).type('text/plain').send('404 Not Found');
+        return;
+      }
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', 'attachment; filename="GoRoute_Project_Reference_Guide.pdf"');
+      res.sendFile(pdfPath, { dotfiles: 'allow' });
+    });
+  }
 
   app.get('/api/payments/config', (_req: Request, res: Response) => {
     res.json(getRazorpayConfigSummary());
@@ -980,6 +1009,10 @@ async function bootstrap() {
         res.status(400).json({ sent: false, error: 'Invalid booking confirmation email details.' });
         return;
       }
+      if (!checkEmailRateLimit(`booking-to:${passengerEmail.toLowerCase()}`, 4, 10 * 60_000)) {
+        res.status(429).json({ sent: false, error: 'Too many booking emails for this recipient. Please wait a few minutes.' });
+        return;
+      }
 
       const now = Date.now();
       if (sentBookingReceipts.size > 5000) {
@@ -1078,6 +1111,10 @@ async function bootstrap() {
 
       if (!isValidEmailAddress(email)) {
         res.status(400).json({ sent: false, error: 'Invalid passenger email address.' });
+        return;
+      }
+      if (!checkEmailRateLimit(`welcome-to:${email}`, 2, 10 * 60_000)) {
+        res.status(429).json({ sent: false, error: 'Too many welcome emails for this recipient. Please wait a few minutes.' });
         return;
       }
 
@@ -1190,6 +1227,10 @@ async function bootstrap() {
         !/^\d{4}-\d{2}-\d{2}$/.test(travelDate)
       ) {
         res.status(400).json({ sent: false, error: 'Invalid booking cancellation email details.' });
+        return;
+      }
+      if (!checkEmailRateLimit(`cancel-to:${passengerEmail.toLowerCase()}`, 4, 10 * 60_000)) {
+        res.status(429).json({ sent: false, error: 'Too many cancellation emails for this recipient. Please wait a few minutes.' });
         return;
       }
 
@@ -1323,6 +1364,10 @@ async function bootstrap() {
 
       if (!isValidEmailAddress(email)) {
         res.status(400).json({ sent: false, error: 'Invalid email address.' });
+        return;
+      }
+      if (!checkEmailRateLimit(`thankyou-to:${email}`, 2, 10 * 60_000)) {
+        res.status(429).json({ sent: false, error: 'Too many thank-you emails for this recipient. Please wait a few minutes.' });
         return;
       }
 
@@ -1463,6 +1508,10 @@ async function bootstrap() {
 
       if (!isSafeExternalId(referenceId) || !name || !isValidEmailAddress(email)) {
         res.status(400).json({ sent: false, error: 'Invalid contact acknowledgement details.' });
+        return;
+      }
+      if (!checkEmailRateLimit(`contact-to:${email.toLowerCase()}`, 2, 10 * 60_000)) {
+        res.status(429).json({ sent: false, error: 'Too many support emails for this recipient. Please wait a few minutes.' });
         return;
       }
 
@@ -1798,7 +1847,7 @@ async function bootstrap() {
       if (req.method === 'GET' && String(req.headers.accept || '').includes('text/html')) {
         const reqPath = req.path || '/';
         const isViteOrAssetPrefix =
-          /^\/(@|__|api\/|node_modules\/|js\/|css\/|assets\/|public\/|app\/)/i.test(reqPath);
+          /^\/(@|__|api\/|node_modules\/|script\/|style\/|template\/|assets\/|public\/|app\/)/i.test(reqPath);
         const hasNonHtmlExt = /\.[a-z0-9]{1,10}$/i.test(reqPath) && !/\.html$/i.test(reqPath);
         if (!isViteOrAssetPrefix && !hasNonHtmlExt && !allowedDevHtmlPaths.has(reqPath)) {
           res.setHeader('X-Robots-Tag', 'noindex, nofollow');

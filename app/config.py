@@ -15,9 +15,10 @@ load_dotenv()
 BASE_DIR = Path(__file__).resolve().parent.parent
 DIST_DIR = BASE_DIR / "dist"
 STATIC_ROOT = DIST_DIR if DIST_DIR.exists() else BASE_DIR
+TEMPLATE_DIR = BASE_DIR / "template"
 
 ALLOWED_PORTAL_FILES = ("index.html", "staff.html", "admin.html")
-ALLOWED_ASSET_PREFIXES = ("css/", "js/")
+ALLOWED_ASSET_PREFIXES = ("style/", "script/", "template/", "css/", "js/")
 
 BOOTSTRAPPED_ADMIN_EMAILS = frozenset({
     "suyambusanthosh02@gmail.com",

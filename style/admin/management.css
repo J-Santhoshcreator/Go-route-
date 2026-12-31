@@ -1,0 +1,97 @@
+/* GoRoute Admin Portal — Fleet Management Toolbars, Route Stop Editor & QR Cards */
+
+.a-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+
+.a-toolbar__filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  flex: 1;
+}
+
+.stop-editor-row {
+  display: grid;
+  grid-template-columns: 32px 1fr 90px auto;
+  gap: var(--space-2);
+  align-items: center;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-bg);
+}
+
+.stop-editor-row__order {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--color-navy);
+  text-align: center;
+}
+
+.qr-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.qr-card {
+  background: var(--color-white);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.qr-preview {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: var(--space-4);
+}
+
+.qr-preview svg,
+.qr-preview img.qr-photo-img {
+  width: 148px;
+  height: 148px;
+  object-fit: contain;
+  border-radius: var(--radius-sm);
+}
+
+@media (max-width: 1024px) {
+  .qr-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .qr-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .a-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .a-toolbar__filters {
+    width: 100%;
+  }
+
+  .stop-editor-row {
+    grid-template-columns: 28px 1fr;
+    gap: var(--space-2);
+  }
+}

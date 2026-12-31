@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Staff Profile — Go Route Staff Portal</title>
+    <meta name="description" content="Manage assigned crew contact details and Firebase Authentication security settings." />
+    <meta name="theme-color" content="#17365D" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link
+      href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css"
+      rel="stylesheet"
+      integrity="sha384-QWTKZyjpPEjISv5WaRU9OFeRpok6YctnYmDr5pNlyT2bRjXh0JMhjY6hW+ALEwIH"
+      crossorigin="anonymous"
+    />
+    <link rel="stylesheet" href="/style/core/tokens.css" />
+    <link rel="stylesheet" href="/style/core/base.css" />
+    <link rel="stylesheet" href="/style/core/components.css" />
+    <link rel="stylesheet" href="/style/staff/layout.css" />
+    <link rel="stylesheet" href="/style/staff/dashboard.css" />
+  </head>
+  <body data-portal="staff" data-default-hash="#/staff/profile">
+    <a class="skip-link" href="#app-main">Skip to main content</a>
+    <div id="offline-banner" class="offline-banner" role="status" aria-live="polite" hidden></div>
+
+    <div id="app">
+      <div class="s-shell">
+        <header class="s-header">
+          <div class="s-header__inner">
+            <a class="brand brand--light" href="#/staff"><span>Go Route</span></a>
+            <nav class="s-nav" aria-label="Staff navigation">
+              <a href="/template/staff/dashboard.html" class="s-nav__link">Dashboard</a>
+              <a href="/template/staff/extra-time-inbox.html" class="s-nav__link">Extra-Time</a>
+              <a href="/template/staff/emergencies-inbox.html" class="s-nav__link">Emergencies</a>
+              <a href="/template/staff/verification.html" class="s-nav__link">Verification</a>
+              <a href="/template/staff/profile.html" class="s-nav__link is-active">Profile</a>
+            </nav>
+          </div>
+        </header>
+
+        <main id="app-main" class="s-main">
+          <header class="s-page-head">
+            <div>
+              <h1 class="s-page-title">Staff Profile</h1>
+              <p class="s-page-sub">Manage personal contact details and account verification</p>
+            </div>
+            <button type="button" class="btn btn--danger-outline btn--sm">Logout</button>
+          </header>
+
+          <section class="s-inbox-grid" aria-label="Staff profile settings">
+            <form class="card stack-md" novalidate>
+              <fieldset class="stack-md">
+                <legend class="card__title">Personal Details</legend>
+                <div class="form-field">
+                  <label for="tpl-sp-name" class="form-label">Full Name</label>
+                  <input id="tpl-sp-name" name="name" class="input" required />
+                </div>
+                <div class="form-field">
+                  <label for="tpl-sp-email" class="form-label">Staff Email ID</label>
+                  <input id="tpl-sp-email" name="email" type="email" class="input" readonly />
+                </div>
+                <div class="form-field">
+                  <label for="tpl-sp-phone" class="form-label">Contact Number</label>
+                  <input id="tpl-sp-phone" name="phone" class="input" required />
+                </div>
+              </fieldset>
+              <button type="submit" class="btn btn--primary">Save Profile</button>
+            </form>
+
+            <aside class="card stack-md" aria-labelledby="security-heading">
+              <h2 id="security-heading" class="card__title">Account Security</h2>
+              <p class="text-sm text-muted">
+                Staff identity is secured via Firebase Authentication using your assigned Email ID &amp; Password or Google Sign-In.
+              </p>
+            </aside>
+          </section>
+        </main>
+      </div>
+    </div>
+
+    <div id="modal-root" aria-live="polite"></div>
+    <div id="toast-root" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+    <div id="fullscreen-loader" class="fullscreen-loader" role="alert" aria-busy="true" hidden>
+      <div class="fullscreen-loader__panel">
+        <span class="spinner spinner--lg" aria-hidden="true"></span>
+        <p id="fullscreen-loader-text" class="fullscreen-loader__text">Loading profile...</p>
+      </div>
+    </div>
+
+    <script type="module" src="/script/main.js"></script>
+  </body>
+</html>

@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Route Management — Go Route Admin Portal</title>
+    <meta name="description" content="Create transit routes, manage ordered stops, and configure passenger timelines." />
+    <meta name="theme-color" content="#17365D" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link
+      href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css"
+      rel="stylesheet"
+      integrity="sha384-QWTKZyjpPEjISv5WaRU9OFeRpok6YctnYmDr5pNlyT2bRjXh0JMhjY6hW+ALEwIH"
+      crossorigin="anonymous"
+    />
+    <link rel="stylesheet" href="/style/core/tokens.css" />
+    <link rel="stylesheet" href="/style/core/base.css" />
+    <link rel="stylesheet" href="/style/core/components.css" />
+    <link rel="stylesheet" href="/style/admin/layout.css" />
+    <link rel="stylesheet" href="/style/admin/management.css" />
+  </head>
+  <body data-portal="admin" data-default-hash="#/admin/routes">
+    <a class="skip-link" href="#app-main">Skip to main content</a>
+    <div id="offline-banner" class="offline-banner" role="status" aria-live="polite" hidden></div>
+
+    <div id="app">
+      <div class="a-shell">
+        <aside class="a-sidebar" aria-label="Admin sidebar navigation">
+          <div class="a-sidebar__brand"><a class="brand brand--light" href="/template/admin/dashboard.html"><span>Go Route</span></a></div>
+          <nav class="a-sidebar__nav">
+            <a href="/template/admin/dashboard.html" class="a-nav-item">Dashboard</a>
+            <a href="/template/admin/database.html" class="a-nav-item">Database</a>
+            <a href="/template/admin/buses.html" class="a-nav-item">Buses</a>
+            <a href="/template/admin/drivers.html" class="a-nav-item">Drivers</a>
+            <a href="/template/admin/conductors.html" class="a-nav-item">Conductors</a>
+            <a href="/template/admin/routes.html" class="a-nav-item is-active">Routes</a>
+            <a href="/template/admin/qr-codes.html" class="a-nav-item">QR Codes</a>
+            <a href="/template/admin/assignments.html" class="a-nav-item">Assignments</a>
+            <a href="/template/admin/bookings.html" class="a-nav-item">Bookings &amp; Refunds</a>
+            <a href="/template/admin/messages.html" class="a-nav-item">Contact Messages</a>
+          </nav>
+        </aside>
+
+        <div class="a-content-wrap">
+          <header class="a-topbar"><div class="a-topbar__left"><h1 class="a-topbar__title">Route Management</h1></div></header>
+          <main id="app-main" class="a-main">
+            <section class="a-toolbar" aria-label="Route actions">
+              <p class="text-sm text-muted">Manage routes and reorder ordered stops for passenger timelines.</p>
+              <button type="button" class="btn btn--primary">Add Route</button>
+            </section>
+
+            <section class="stack-md" aria-label="Configured routes">
+              <article class="card stack-sm">
+                <header class="row-between">
+                  <div>
+                    <h2 class="card__title">Central - Tambaram Corridor</h2>
+                    <p class="meta-line mt-1">Chennai Central &rarr; Tambaram Sanatorium · 26 km</p>
+                  </div>
+                  <button type="button" class="btn btn--secondary btn--sm">Manage Stops</button>
+                </header>
+              </article>
+            </section>
+          </main>
+        </div>
+      </div>
+    </div>
+
+    <div id="modal-root" aria-live="polite"></div>
+    <div id="toast-root" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+    <div id="fullscreen-loader" class="fullscreen-loader" role="alert" aria-busy="true" hidden>
+      <div class="fullscreen-loader__panel">
+        <span class="spinner spinner--lg" aria-hidden="true"></span>
+        <p id="fullscreen-loader-text" class="fullscreen-loader__text">Loading routes...</p>
+      </div>
+    </div>
+
+    <script type="module" src="/script/main.js"></script>
+  </body>
+</html>

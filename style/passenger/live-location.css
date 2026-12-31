@@ -1,0 +1,478 @@
+/* GoRoute Passenger Live Location, Vertical Route Timeline, Map Split & AI Agent */
+
+/* Government Vertical Route Timeline */
+.timeline {
+  display: flex;
+  flex-direction: column;
+}
+
+.timeline-item {
+  position: relative;
+  display: grid;
+  grid-template-columns: 28px 1fr auto;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-2);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  border: 1px solid transparent;
+  background: transparent;
+  text-align: left;
+  width: 100%;
+  transition: background-color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out);
+}
+
+.timeline-item:hover {
+  background: var(--color-bg);
+}
+
+.timeline-item.is-selected {
+  background: var(--color-primary-soft);
+  border-color: #c2d6e8;
+}
+
+.timeline-item__rail {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.timeline-item__rail::before {
+  content: '';
+  position: absolute;
+  top: -14px;
+  bottom: -14px;
+  width: 2px;
+  background: var(--color-border-strong);
+}
+
+.timeline-item:first-of-type .timeline-item__rail::before {
+  top: 10px;
+}
+
+.timeline-item:last-of-type .timeline-item__rail::before {
+  bottom: calc(100% - 14px);
+}
+
+.timeline-item__node {
+  position: relative;
+  z-index: 1;
+  width: 14px;
+  height: 14px;
+  margin-top: 4px;
+  border-radius: 50%;
+  background: var(--color-white);
+  border: 2px solid var(--color-border-strong);
+}
+
+.timeline-item.is-completed .timeline-item__node {
+  background: var(--color-success);
+  border-color: var(--color-success);
+}
+
+.timeline-item.is-current .timeline-item__node {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 4px rgba(36, 91, 143, 0.2);
+}
+
+.timeline-item__name {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+.timeline-item__sub {
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  margin-top: 2px;
+}
+
+.timeline-item__eta {
+  text-align: right;
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+/* Private Destination Progress */
+.progress-track {
+  width: 100%;
+  height: 10px;
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.progress-track__fill {
+  height: 100%;
+  background: var(--color-primary);
+  border-radius: 999px;
+  transition: width 320ms var(--ease-out);
+}
+
+.route-endpoints {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  margin-top: var(--space-2);
+}
+
+/* Route + Map two-column split */
+.route-layout {
+  display: grid;
+  grid-template-columns: 0.95fr 1.05fr;
+  gap: var(--space-4);
+  align-items: start;
+}
+
+/* Vertical Route Timeline with Scroll-Down Option & Vertical Moving Bus Animation */
+.timeline-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+.timeline-scroll-controls {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.timeline-scroll {
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 4px;
+  scroll-behavior: smooth;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-bg);
+  padding: var(--space-2);
+}
+
+.timeline--vertical {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.timeline--vertical .timeline-item {
+  background: var(--color-white);
+  border-color: transparent;
+}
+
+.timeline--vertical .timeline-item:hover {
+  background: #f5f8fc;
+}
+
+.timeline--vertical .timeline-item.is-selected {
+  background: var(--color-primary-soft);
+  border-color: #c2d6e8;
+}
+
+.timeline-bus-marker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 4px 4px;
+  padding: 6px 10px;
+  border-radius: var(--radius-md);
+  background: var(--color-navy);
+  color: var(--color-white);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+
+.timeline-bus-marker__badge {
+  position: relative;
+  width: 26px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.14);
+  flex-shrink: 0;
+}
+
+.timeline-bus-marker.is-moving .timeline-bus-marker__icon {
+  animation: gr-bus-vertical-glide 2.2s ease-in-out infinite;
+}
+
+.timeline-bus-marker__pulse {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #48d18a;
+  box-shadow: 0 0 0 0 rgba(72, 209, 138, 0.7);
+  animation: gr-bus-pulse 1.8s ease-out infinite;
+  flex-shrink: 0;
+}
+
+.timeline-bus-marker:not(.is-moving) .timeline-bus-marker__pulse {
+  background: #f0b44c;
+  animation: none;
+}
+
+@keyframes gr-bus-vertical-glide {
+  0%, 100% {
+    transform: translateY(-4px);
+  }
+  50% {
+    transform: translateY(4px);
+  }
+}
+
+@keyframes gr-bus-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(72, 209, 138, 0.65);
+  }
+  70% {
+    box-shadow: 0 0 0 8px rgba(72, 209, 138, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(72, 209, 138, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .timeline-bus-marker.is-moving .timeline-bus-marker__icon,
+  .timeline-bus-marker__pulse {
+    animation: none;
+  }
+  .timeline-scroll {
+    scroll-behavior: auto;
+  }
+}
+
+/* Private Bus Break-Time Stop Callout */
+.private-break-card {
+  background: #fffaf0;
+  border: 1px solid #ecd5a2;
+  border-radius: var(--radius-md);
+  padding: var(--space-3) var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.private-break-card__title {
+  font-size: var(--text-sm);
+  font-weight: 700;
+  color: var(--color-navy);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+/* Arrives at Your Stop Card & Timeline Highlight */
+.my-stop-card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-left: 4px solid var(--color-navy);
+  border-radius: var(--radius-md);
+  padding: var(--space-4) var(--space-5);
+  box-shadow: var(--shadow-xs);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.my-stop-card.is-live {
+  border-left-color: #248653;
+  background: #f6fbf8;
+}
+
+.my-stop-card--compact {
+  padding: var(--space-3) var(--space-4);
+  gap: var(--space-2);
+}
+
+.my-stop-card__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.my-stop-card__label-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.my-stop-card__eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-xs);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-navy);
+}
+
+.my-stop-card__picker {
+  min-width: 210px;
+  max-width: 100%;
+  flex: 0 1 260px;
+}
+
+.my-stop-card__select {
+  height: 36px;
+  font-size: var(--text-sm);
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+.my-stop-card__body {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+
+.my-stop-card__time-block {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.my-stop-card__time {
+  font-size: 1.65rem;
+  line-height: 1.1;
+  font-weight: 700;
+  color: var(--color-navy);
+  letter-spacing: -0.02em;
+}
+
+.my-stop-card--compact .my-stop-card__time {
+  font-size: 1.35rem;
+}
+
+.my-stop-card__countdown {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: #1d6d43;
+}
+
+.my-stop-card:not(.is-live) .my-stop-card__countdown {
+  color: var(--color-text-secondary);
+}
+
+.my-stop-card__meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: right;
+}
+
+.my-stop-card__stop-name {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.timeline-item.is-my-stop {
+  background: #f3f9f5;
+  border-color: #9dd0b3;
+}
+
+.timeline-my-stop-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: #1d6d43;
+  background: #dff3e7;
+  border: 1px solid #b5e0c7;
+  border-radius: 4px;
+  vertical-align: middle;
+}
+
+/* AI Automatic Bus Location Agent Styling */
+.badge--ai {
+  background: #eef2ff;
+  color: #3730a3;
+  border: 1px solid #c7d2fe;
+}
+
+.my-stop-card.is-ai {
+  border-left-color: #4f46e5;
+  background: #f6f7ff;
+}
+
+.my-stop-card.is-ai .my-stop-card__countdown {
+  color: #3730a3;
+}
+
+.ai-loc-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  border: 1px solid #c7d2fe;
+  background: #f4f5ff;
+  color: #2e2a72;
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+
+.ai-loc-banner.is-active {
+  border-color: #a5b4fc;
+  background: #eef2ff;
+}
+
+.ai-loc-banner.is-error {
+  border-color: var(--color-border-strong);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+}
+
+.timeline-bus-marker.is-ai {
+  background: #3730a3;
+  border-color: #4f46e5;
+}
+
+.timeline-bus-marker.is-ai .timeline-bus-marker__badge {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+@media (max-width: 820px) {
+  .route-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .map-frame {
+    height: 280px;
+  }
+
+  .my-stop-card__picker {
+    width: 100%;
+    flex: 1 1 100%;
+  }
+
+  .my-stop-card__meta {
+    text-align: left;
+  }
+}

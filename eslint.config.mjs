@@ -7,7 +7,7 @@ export default [
     ignores: ['dist/**/*', 'node_modules/**/*', 'firestore.rules.test.js'],
   },
   {
-    files: ['js/**/*.js'],
+    files: ['script/**/*.js'],
     ...js.configs.recommended,
     languageOptions: {
       ecmaVersion: 2022,

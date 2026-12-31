@@ -35,12 +35,14 @@
     ></script>
 
     <!-- GoRoute Modular CSS3 Design System -->
-    <link rel="stylesheet" href="/css/tokens.css" />
-    <link rel="stylesheet" href="/css/base.css" />
-    <link rel="stylesheet" href="/css/components.css" />
-    <link rel="stylesheet" href="/css/passenger.css" />
-    <link rel="stylesheet" href="/css/staff.css" />
-    <link rel="stylesheet" href="/css/admin.css" />
+    <link rel="stylesheet" href="/style/core/tokens.css" />
+    <link rel="stylesheet" href="/style/core/base.css" />
+    <link rel="stylesheet" href="/style/core/components.css" />
+    <link rel="stylesheet" href="/style/passenger/layout.css" />
+    <link rel="stylesheet" href="/style/passenger/lookup.css" />
+    <link rel="stylesheet" href="/style/staff/layout.css" />
+    <link rel="stylesheet" href="/style/staff/dashboard.css" />
+    <link rel="stylesheet" href="/style/staff/inbox.css" />
   </head>
   <body data-portal="staff">
     <a class="skip-link" href="#app-main">Skip to main content</a>
@@ -63,11 +65,11 @@
             <h1 class="s-login-card__title">Go Route Sign In</h1>
           </header>
 
-          <div class="login-role-tabs" role="tablist" aria-label="Select login role">
+          <nav class="login-role-tabs" role="tablist" aria-label="Select login role">
             <button type="button" role="tab" aria-selected="false" class="login-role-tab">Passenger</button>
             <button type="button" role="tab" aria-selected="true" class="login-role-tab is-active">Staff</button>
             <button type="button" role="tab" aria-selected="false" class="login-role-tab">Admin</button>
-          </div>
+          </nav>
 
           <div class="stack-md mt-3">
             <form class="stack-md" novalidate>
@@ -104,253 +106,6 @@
       </div>
     </div>
 
-    <!-- =====================================================================
-         STAFF PORTAL HTML5 PAGE TEMPLATES
-         ===================================================================== -->
-
-    <!-- STAFF PORTAL: 1. Staff Operations Dashboard (#/staff) -->
-    <template id="page-staff-dashboard">
-      <div class="s-shell">
-        <header class="s-header">
-          <div class="s-header__inner">
-            <a class="brand brand--light" href="#/staff"><span>Go Route</span></a>
-            <nav class="s-nav" aria-label="Staff navigation">
-              <a href="#/staff" class="s-nav__link is-active">Dashboard</a>
-              <a href="#/staff/extra-time" class="s-nav__link">Extra-Time</a>
-              <a href="#/staff/emergencies" class="s-nav__link">Emergencies</a>
-              <a href="#/staff/verification" class="s-nav__link">Verification</a>
-              <a href="#/staff/profile" class="s-nav__link">Profile</a>
-            </nav>
-            <div class="row-wrap s-hide-mobile">
-              <a href="index.html" class="s-nav__link">Passenger View</a>
-              <button type="button" class="btn btn--secondary btn--sm">Sign Out</button>
-            </div>
-          </div>
-        </header>
-
-        <main class="s-main">
-          <div class="s-page-head">
-            <div>
-              <h1 class="s-page-title">Staff Operations Dashboard</h1>
-              <p class="s-page-sub">Assigned trip and passenger assistance overview</p>
-            </div>
-            <span class="badge badge--success">Online</span>
-          </div>
-
-          <section class="s-kpi-grid" aria-label="Assignment and inbox summary">
-            <article class="s-kpi"><h2 class="s-kpi__label">Assigned Bus</h2><div class="s-kpi__value mono">TN-01-N-4021</div></article>
-            <article class="s-kpi"><h2 class="s-kpi__label">Active Trip</h2><div class="s-kpi__value mono">TRP-G4021-AM</div></article>
-            <article class="s-kpi"><h2 class="s-kpi__label">Pending Extra-Time</h2><div class="s-kpi__value">0</div></article>
-            <article class="s-kpi"><h2 class="s-kpi__label">Pending Emergencies</h2><div class="s-kpi__value">0</div></article>
-          </section>
-
-          <div class="s-inbox-grid mt-6">
-            <section class="card stack-sm">
-              <div class="card__header"><h2 class="card__title">Extra-Time Requests</h2><a href="#/staff/extra-time" class="btn btn--secondary btn--sm">Open Inbox</a></div>
-              <p class="text-sm text-muted">Latest passenger boarding delay notices.</p>
-            </section>
-            <section class="card stack-sm">
-              <div class="card__header"><h2 class="card__title">Emergency Requests</h2><a href="#/staff/emergencies" class="btn btn--danger-outline btn--sm">Open Inbox</a></div>
-              <p class="text-sm text-muted">Urgent onboard issue reports from passengers.</p>
-            </section>
-          </div>
-        </main>
-      </div>
-    </template>
-
-    <!-- STAFF PORTAL: 2. Extra-Time Requests Inbox (#/staff/extra-time) -->
-    <template id="page-staff-extra-time">
-      <div class="s-shell">
-        <header class="s-header">
-          <div class="s-header__inner">
-            <a class="brand brand--light" href="#/staff"><span>Go Route</span></a>
-            <nav class="s-nav" aria-label="Staff navigation">
-              <a href="#/staff" class="s-nav__link">Dashboard</a>
-              <a href="#/staff/extra-time" class="s-nav__link is-active">Extra-Time</a>
-              <a href="#/staff/emergencies" class="s-nav__link">Emergencies</a>
-              <a href="#/staff/verification" class="s-nav__link">Verification</a>
-              <a href="#/staff/profile" class="s-nav__link">Profile</a>
-            </nav>
-          </div>
-        </header>
-
-        <main class="s-main">
-          <div class="s-page-head">
-            <div>
-              <h1 class="s-page-title">Extra-Time Requests Inbox</h1>
-              <p class="s-page-sub">Review passenger assistance requests and update boarding decisions.</p>
-            </div>
-            <div class="segmented" role="tablist" aria-label="Filter requests by status">
-              <button type="button" class="segmented__btn is-active">All</button>
-              <button type="button" class="segmented__btn">Pending</button>
-              <button type="button" class="segmented__btn">Approved</button>
-              <button type="button" class="segmented__btn">Declined</button>
-            </div>
-          </div>
-
-          <section class="s-request-list" aria-label="Extra-time requests">
-            <article class="s-request-card">
-              <div class="s-request-card__top">
-                <div><h2>Passenger Request</h2><p class="meta-line mt-1">TN01N4021 · +5 minutes</p></div>
-                <span class="badge badge--warning">Pending</span>
-              </div>
-              <div class="ref-pair">
-                <div><div class="ref-pair__label">Request Reference ID</div><div class="ref-pair__val">REQ-SAMPLE-001</div></div>
-                <div><div class="ref-pair__label">Passenger / Ticket Reference ID</div><div class="ref-pair__val">TKT-4021-552</div></div>
-              </div>
-              <div class="s-request-card__footer">
-                <span class="text-xs text-muted">Verification source: Ticket machine feed</span>
-                <div class="row-wrap">
-                  <button type="button" class="btn btn--secondary btn--sm">View Details</button>
-                  <button type="button" class="btn btn--success btn--sm">Approve</button>
-                  <button type="button" class="btn btn--danger-outline btn--sm">Decline</button>
-                </div>
-              </div>
-            </article>
-          </section>
-        </main>
-      </div>
-    </template>
-
-    <!-- STAFF PORTAL: 3. Emergency Reports Inbox (#/staff/emergencies) -->
-    <template id="page-staff-emergencies">
-      <div class="s-shell">
-        <header class="s-header">
-          <div class="s-header__inner">
-            <a class="brand brand--light" href="#/staff"><span>Go Route</span></a>
-            <nav class="s-nav" aria-label="Staff navigation">
-              <a href="#/staff" class="s-nav__link">Dashboard</a>
-              <a href="#/staff/extra-time" class="s-nav__link">Extra-Time</a>
-              <a href="#/staff/emergencies" class="s-nav__link is-active">Emergencies</a>
-              <a href="#/staff/verification" class="s-nav__link">Verification</a>
-              <a href="#/staff/profile" class="s-nav__link">Profile</a>
-            </nav>
-          </div>
-        </header>
-
-        <main class="s-main">
-          <div class="s-page-head">
-            <div>
-              <h1 class="s-page-title">Emergency Reports Inbox</h1>
-              <p class="s-page-sub">Acknowledge urgent passenger reports and mark handled once resolved by crew.</p>
-            </div>
-          </div>
-
-          <section class="s-request-list" aria-label="Emergency reports">
-            <article class="s-request-card">
-              <div class="s-request-card__top">
-                <div><h2>Emergency Category</h2><p class="meta-line mt-1">Bus Number · Submitted Timestamp</p></div>
-                <span class="badge badge--danger">Pending</span>
-              </div>
-              <div class="s-request-card__footer">
-                <span class="text-xs mono text-muted">Report Ref: EMG-SAMPLE-001</span>
-                <div class="row-wrap">
-                  <button type="button" class="btn btn--secondary btn--sm">Details</button>
-                  <button type="button" class="btn btn--primary btn--sm">Acknowledge</button>
-                  <button type="button" class="btn btn--success btn--sm">Mark Handled</button>
-                </div>
-              </div>
-            </article>
-          </section>
-        </main>
-      </div>
-    </template>
-
-    <!-- STAFF PORTAL: 4. Passenger Verification Page (#/staff/verification) -->
-    <template id="page-staff-verification">
-      <div class="s-shell">
-        <header class="s-header">
-          <div class="s-header__inner">
-            <a class="brand brand--light" href="#/staff"><span>Go Route</span></a>
-            <nav class="s-nav" aria-label="Staff navigation">
-              <a href="#/staff" class="s-nav__link">Dashboard</a>
-              <a href="#/staff/extra-time" class="s-nav__link">Extra-Time</a>
-              <a href="#/staff/emergencies" class="s-nav__link">Emergencies</a>
-              <a href="#/staff/verification" class="s-nav__link is-active">Verification</a>
-              <a href="#/staff/profile" class="s-nav__link">Profile</a>
-            </nav>
-          </div>
-        </header>
-
-        <main class="s-main">
-          <div class="s-page-head">
-            <div>
-              <h1 class="s-page-title">Passenger Verification</h1>
-              <p class="s-page-sub">Verify government ticket-machine feeds and private passenger booking lists.</p>
-            </div>
-            <div class="segmented" role="tablist" aria-label="Verification source">
-              <button type="button" class="segmented__btn is-active">Government Ticket Feed</button>
-              <button type="button" class="segmented__btn">Private Passenger List</button>
-            </div>
-          </div>
-
-          <div class="s-inbox-grid">
-            <section class="card stack-md">
-              <h2 class="card__title">Ticket Machine Records</h2>
-              <div class="table-wrap">
-                <table class="table">
-                  <thead>
-                    <tr><th>Ticket ID</th><th>Passenger Name</th><th>Bus</th><th>Request Match</th></tr>
-                  </thead>
-                  <tbody>
-                    <tr><td class="mono">TKT-4021-552</td><td>Sample Passenger</td><td class="mono">TN01N4021</td><td>Verified</td></tr>
-                  </tbody>
-                </table>
-              </div>
-            </section>
-
-            <form class="card stack-md" novalidate>
-              <h2 class="card__title">Issue Ticket / Add Booking</h2>
-              <div class="form-field"><label for="tpl-tk-bus" class="form-label">Bus</label><select id="tpl-tk-bus" class="select"><option>TN-01-N-4021</option></select></div>
-              <div class="form-field"><label for="tpl-tk-id" class="form-label">Ticket / Booking Reference</label><input id="tpl-tk-id" class="input mono" /></div>
-              <div class="form-field"><label for="tpl-tk-name" class="form-label">Passenger Name</label><input id="tpl-tk-name" class="input" /></div>
-              <button type="submit" class="btn btn--primary">Record Verification Entry</button>
-            </form>
-          </div>
-        </main>
-      </div>
-    </template>
-
-    <!-- STAFF PORTAL: 5. Staff Profile & Password Update Page (#/staff/profile) -->
-    <template id="page-staff-profile">
-      <div class="s-shell">
-        <header class="s-header">
-          <div class="s-header__inner">
-            <a class="brand brand--light" href="#/staff"><span>Go Route</span></a>
-            <nav class="s-nav" aria-label="Staff navigation">
-              <a href="#/staff" class="s-nav__link">Dashboard</a>
-              <a href="#/staff/extra-time" class="s-nav__link">Extra-Time</a>
-              <a href="#/staff/emergencies" class="s-nav__link">Emergencies</a>
-              <a href="#/staff/verification" class="s-nav__link">Verification</a>
-              <a href="#/staff/profile" class="s-nav__link is-active">Profile</a>
-            </nav>
-          </div>
-        </header>
-
-        <main class="s-main">
-          <div class="s-page-head">
-            <div><h1 class="s-page-title">Staff Profile</h1><p class="s-page-sub">Manage personal contact details and account verification</p></div>
-            <button type="button" class="btn btn--danger-outline btn--sm">Logout</button>
-          </div>
-
-          <div class="s-inbox-grid">
-            <form class="card stack-md">
-              <h2 class="card__title">Personal Details</h2>
-              <div class="form-field"><label for="tpl-sp-name" class="form-label">Full name</label><input id="tpl-sp-name" name="name" class="input" required /></div>
-              <div class="form-field"><label for="tpl-sp-email" class="form-label">Staff Email ID</label><input id="tpl-sp-email" name="email" type="email" class="input" readonly /></div>
-              <div class="form-field"><label for="tpl-sp-phone" class="form-label">Contact number</label><input id="tpl-sp-phone" name="phone" class="input" required /></div>
-              <button type="submit" class="btn btn--primary">Save Profile</button>
-            </form>
-
-            <section class="card stack-md">
-              <h2 class="card__title">Account Security</h2>
-              <p class="text-sm text-muted">Staff identity is secured via Firebase Authentication using your assigned Email ID &amp; Password or Google Sign-In.</p>
-            </section>
-          </div>
-        </main>
-      </div>
-    </template>
-
-    <script type="module" src="/js/main.js"></script>
+    <script type="module" src="/script/main.js"></script>
   </body>
 </html>
