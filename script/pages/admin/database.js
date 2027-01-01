@@ -1,11 +1,17 @@
 /**
  * Admin Live Database Overview Page (Tables 1–4: Staff, Admin, Bus, Ticket)
  */
-import { adminSaveAdminProfile } from '../../core/api.js';
+import { adminExportDatabaseBackup, adminSaveAdminProfile } from '../../core/api.js';
 import { icons } from '../../core/icons.js';
-import { getState } from '../../core/store.js';
-import { openModal, showToast } from '../../core/ui.js';
-import { escapeHtml, normalizeBusNumber, statusBadgeClass } from '../../core/utils.js';
+import { getAdminSession, getState } from '../../core/store.js';
+import { openModal, setButtonLoading, showToast } from '../../core/ui.js';
+import {
+  downloadTextFile,
+  escapeHtml,
+  normalizeBusNumber,
+  statusBadgeClass,
+  todayISO,
+} from '../../core/utils.js';
 import { renderAdminShell, wireShellControls } from './shared.js';
 
 export function renderDatabaseOverviewPage(root, navigate) {
@@ -77,6 +83,21 @@ export function renderDatabaseOverviewPage(root, navigate) {
         <div class="a-kpi">
           <div><div class="a-kpi__label">Total Seats Sold</div><div class="a-kpi__value tabular" style="color:var(--color-success);">${totalSeatsSold}</div></div>
           <span class="a-kpi__icon">${icons.checkCircle(18)}</span>
+        </div>
+      </section>
+
+      <section class="card mt-6" aria-label="Admin-only database backup">
+        <div class="card__header" style="border-bottom:none;">
+          <div>
+            <div class="cluster-sm">
+              <h2 class="card__title">Database Backup</h2>
+              <span class="badge badge--neutral">${icons.lock(12)}<span>Admin Only</span></span>
+            </div>
+            <p class="text-xs text-muted" style="margin-top:0.25rem;">Download a local JSON snapshot of Firestore collections (capped at 500 records per collection to protect quota). Files download directly to your device and are never saved in browser storage.</p>
+          </div>
+          <button type="button" id="export-db-backup-btn" class="btn btn--primary btn--sm">
+            ${icons.download(15)}<span>Download JSON Backup</span>
+          </button>
         </div>
       </section>
 
@@ -269,6 +290,66 @@ export function renderDatabaseOverviewPage(root, navigate) {
   );
 
   wireShellControls(root, navigate);
+
+  const exportBackupBtn = root.querySelector('#export-db-backup-btn');
+  if (exportBackupBtn) {
+    exportBackupBtn.addEventListener('click', async () => {
+      if (!getAdminSession()) {
+        showToast({
+          title: 'Admin access required',
+          message: 'Please sign in as an administrator to download a database backup.',
+          type: 'danger',
+        });
+        return;
+      }
+
+      setButtonLoading(exportBackupBtn, true, 'Exporting...');
+      try {
+        const backup = await adminExportDatabaseBackup();
+        const filename = `goroute-backup-${todayISO()}.json`;
+        downloadTextFile(filename, JSON.stringify(backup, null, 2), 'application/json');
+
+        const truncatedCount = Array.isArray(backup.truncatedCollections)
+          ? backup.truncatedCollections.length
+          : 0;
+        const partialCount = backup.errors ? Object.keys(backup.errors).length : 0;
+
+        if (truncatedCount > 0 || partialCount > 0) {
+          const notes = [];
+          if (truncatedCount > 0) {
+            notes.push(
+              `${truncatedCount} collection${truncatedCount > 1 ? 's' : ''} hit the ${backup.limitPerCollection}-record cap`
+            );
+          }
+          if (partialCount > 0) {
+            notes.push(
+              `${partialCount} collection${partialCount > 1 ? 's' : ''} could not be read`
+            );
+          }
+          showToast({
+            title: 'Backup downloaded (with notes)',
+            message: `Saved ${backup.totalDocuments} records to ${filename}. Note: ${notes.join('; ')}.`,
+            type: 'warning',
+            duration: 6500,
+          });
+        } else {
+          showToast({
+            title: 'Backup downloaded',
+            message: `Saved ${backup.totalDocuments} records across ${Object.keys(backup.collections || {}).length} collections to ${filename}.`,
+            type: 'success',
+          });
+        }
+      } catch (err) {
+        showToast({
+          title: 'Backup failed',
+          message: err?.message || 'Unable to export database backup.',
+          type: 'danger',
+        });
+      } finally {
+        setButtonLoading(exportBackupBtn, false);
+      }
+    });
+  }
 
   root.querySelectorAll('[data-edit-admin-uid]').forEach((btn) => {
     btn.addEventListener('click', () => {

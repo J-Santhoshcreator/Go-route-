@@ -20,6 +20,7 @@ def create_app(config_class=Config):
         )
 
     from app.routes import register_routes
+    from app.security import register_deception_middleware
 
     app = Flask(__name__, static_folder=None)
     app.config.from_object(config_class)
@@ -27,5 +28,6 @@ def create_app(config_class=Config):
     socketio.init_app(app)
     app.extensions["socketio"] = socketio
 
+    register_deception_middleware(app)
     register_routes(app, socketio)
     return app

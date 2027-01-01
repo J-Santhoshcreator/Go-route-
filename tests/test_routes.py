@@ -1,9 +1,14 @@
-"""Automated unit and route tests for GoRoute Python backend modules."""
+"""Automated unit and route tests for GoRoute Python backend and cyber-deception modules."""
 
 import importlib.util
 import unittest
 
 from app.models.schemas import mask_contact, normalize_bus_number, validate_coordinates
+from app.security.deception import (
+    evaluate_request_deception,
+    get_deception_events,
+    reset_deception_state,
+)
 
 
 class TestGoRouteSchemas(unittest.TestCase):
@@ -20,11 +25,68 @@ class TestGoRouteSchemas(unittest.TestCase):
         self.assertEqual(validate_coordinates(13.0827, -200), (None, None))
 
 
+class TestCyberDeceptionDefense(unittest.TestCase):
+    def setUp(self):
+        reset_deception_state()
+
+    def test_normal_requests_pass_cleanly(self):
+        self.assertIsNone(
+            evaluate_request_deception("/", "/", "Mozilla/5.0", "198.51.100.10")
+        )
+        self.assertIsNone(
+            evaluate_request_deception("/api/health", "/api/health", "Mozilla/5.0", "198.51.100.10")
+        )
+
+    def test_honeypot_decoy_traps_log_and_lock(self):
+        verdict = evaluate_request_deception(
+            "/actuator/env", "/actuator/env", "Mozilla/5.0", "198.51.100.20"
+        )
+        self.assertIsNotNone(verdict)
+        status, content_type, body, category, strikes = verdict
+        self.assertEqual(status, 401)
+        self.assertEqual(content_type, "application/json")
+        self.assertEqual(body.get("node"), "edge-decoy-01")
+        self.assertEqual(category, "honeypot_trap")
+        self.assertEqual(strikes, 1)
+        self.assertEqual(len(get_deception_events()), 1)
+
+    def test_exploit_and_scanner_signatures_blocked(self):
+        exploit = evaluate_request_deception(
+            "/api/buses/test",
+            "/api/buses/test?q=../../etc/passwd",
+            "Mozilla/5.0",
+            "198.51.100.30",
+        )
+        self.assertIsNotNone(exploit)
+        self.assertEqual(exploit[0], 403)
+        self.assertEqual(exploit[3], "exploit_probe")
+
+        scanner = evaluate_request_deception(
+            "/", "/", "sqlmap/1.8", "198.51.100.31"
+        )
+        self.assertIsNotNone(scanner)
+        self.assertEqual(scanner[0], 403)
+        self.assertEqual(scanner[3], "scanner_ua")
+
+    def test_repeated_probes_trigger_cooldown(self):
+        attacker_ip = "198.51.100.99"
+        for _ in range(6):
+            evaluate_request_deception("/wp-login.php", "/wp-login.php", "Mozilla/5.0", attacker_ip)
+
+        cooldown = evaluate_request_deception(
+            "/api/health", "/api/health", "Mozilla/5.0", attacker_ip
+        )
+        self.assertIsNotNone(cooldown)
+        self.assertEqual(cooldown[0], 429)
+        self.assertEqual(cooldown[3], "cooldown_lock")
+
+
 @unittest.skipUnless(importlib.util.find_spec("flask") is not None, "Flask not installed in preview runtime")
 class TestGoRouteRoutes(unittest.TestCase):
     def setUp(self):
         from app import create_app
 
+        reset_deception_state()
         self.app = create_app()
         self.client = self.app.test_client()
 
@@ -48,6 +110,11 @@ class TestGoRouteRoutes(unittest.TestCase):
     def test_protected_location_requires_auth(self):
         response = self.client.post("/api/locations", json={"busNumber": "TN01N102", "lat": 13.08, "lng": 80.27})
         self.assertEqual(response.status_code, 401)
+
+    def test_deception_decoy_route_and_header(self):
+        response = self.client.get("/actuator/env")
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.headers.get("X-Robots-Tag"), "noindex, nofollow")
 
     def test_per_page_template_routes(self):
         for route in (

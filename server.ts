@@ -577,6 +577,115 @@ function clampCoordToCorridor(
   return { lat: coordStops[0].lat, lng: coordStops[0].lng };
 }
 
+/* ---------- Cyber Deception & Active Defense Engine ---------- */
+const DECOY_TRAP_PATHS = new Set<string>([
+  '/wp-login.php',
+  '/wp-admin',
+  '/wp-admin/',
+  '/xmlrpc.php',
+  '/phpmyadmin',
+  '/phpmyadmin/',
+  '/pma',
+  '/adminer',
+  '/adminer.php',
+  '/actuator/env',
+  '/actuator/heapdump',
+  '/server-status',
+  '/cgi-bin/',
+  '/.aws/credentials',
+  '/.ssh/id_rsa',
+  '/api/v1/debug/vars',
+  '/api/internal/export-db',
+  '/api/graphql',
+  '/backup.sql',
+  '/dump.sql',
+  '/db_backup.zip',
+  '/config.php',
+]);
+
+const SCANNER_UA_RE = /\b(sqlmap|nikto|gobuster|dirbuster|wfuzz|ffuf|nuclei|masscan|zgrab|nmap|hydra|acunetix|nessus)\b/i;
+const EXPLOIT_PROBE_RE = /(\.\.[/\\]|%2e%2e|%00|\x00|union(?:\s|%20|\+)+select|<script|javascript:|\$\{jndi:|\/etc\/passwd|xp_cmdshell|cmd\.exe|powershell(?:\s|%20)+-)/i;
+const DECEPTION_WINDOW_MS = 15 * 60 * 1000;
+const DECEPTION_COOLDOWN_THRESHOLD = 6;
+const DECEPTION_MAX_IPS = 2000;
+const DECEPTION_MAX_EVENTS = 250;
+
+interface DeceptionStrikeRecord {
+  count: number;
+  updatedAtMs: number;
+}
+
+interface DeceptionEvent {
+  category: string;
+  path: string;
+  ip: string;
+  strikes: number;
+  timestamp: string;
+}
+
+const deceptionStrikes = new Map<string, DeceptionStrikeRecord>();
+const deceptionEvents: DeceptionEvent[] = [];
+
+const DECOY_HTML_PAGE = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>Maintenance Console</title>
+</head>
+<body>
+  <h1>Service Locked</h1>
+  <p>Authorized gateway session token required.</p>
+</body>
+</html>`;
+
+function getActiveDeceptionStrikes(ipKey: string): number {
+  const rec = deceptionStrikes.get(ipKey);
+  if (!rec) return 0;
+  if (Date.now() - rec.updatedAtMs > DECEPTION_WINDOW_MS) {
+    deceptionStrikes.delete(ipKey);
+    return 0;
+  }
+  return rec.count;
+}
+
+function recordDeceptionStrike(ipKey: string, category: string, targetPath: string): number {
+  const now = Date.now();
+  if (deceptionStrikes.size >= DECEPTION_MAX_IPS) {
+    for (const [key, val] of deceptionStrikes.entries()) {
+      if (now - val.updatedAtMs > DECEPTION_WINDOW_MS) deceptionStrikes.delete(key);
+    }
+    while (deceptionStrikes.size >= DECEPTION_MAX_IPS) {
+      const oldestKey = deceptionStrikes.keys().next().value;
+      if (oldestKey === undefined) break;
+      deceptionStrikes.delete(oldestKey);
+    }
+  }
+
+  const prev = deceptionStrikes.get(ipKey);
+  const count = prev && now - prev.updatedAtMs <= DECEPTION_WINDOW_MS ? prev.count + 1 : 1;
+  deceptionStrikes.set(ipKey, { count, updatedAtMs: now });
+
+  if (deceptionEvents.length >= DECEPTION_MAX_EVENTS) {
+    deceptionEvents.shift();
+  }
+  const safePath = sanitizeHeaderLine(targetPath || '/', 140);
+  deceptionEvents.push({
+    category,
+    path: safePath,
+    ip: sanitizeHeaderLine(ipKey, 64),
+    strikes: count,
+    timestamp: new Date(now).toISOString(),
+  });
+  console.warn(`[Deception] ${category} from ${sanitizeHeaderLine(ipKey, 48)} on ${safePath} (strikes=${count})`);
+  return count;
+}
+
+function waitDeceptionTarpit(strikes: number): Promise<void> {
+  const delayMs = Math.min(900, Math.max(120, strikes * 120));
+  return new Promise((resolve) => setTimeout(resolve, delayMs));
+}
+
 async function bootstrap() {
   const app = express();
   app.disable('x-powered-by');
@@ -596,8 +705,8 @@ async function bootstrap() {
     next();
   });
 
-  // Block direct URL navigation to /admin, /admin/*, /admin.html, traversal tricks, and internal/sensitive files
-  app.use((req: Request, res: Response, next) => {
+  // Cyber deception traps, exploit/scanner probe detection, and blocked admin/sensitive paths
+  app.use(async (req: Request, res: Response, next) => {
     let decodedPath = req.path || '';
     try {
       decodedPath = decodeURIComponent(decodedPath);
@@ -606,6 +715,15 @@ async function bootstrap() {
       return;
     }
     const normalizedPath = decodedPath.replace(/\\+/g, '/').replace(/\/{2,}/g, '/');
+    const lowerPath = normalizedPath.toLowerCase();
+    const ipKey = getClientIpKey(req);
+    const rawUrl = String(req.originalUrl || normalizedPath);
+    const userAgent = String(req.headers['user-agent'] || '');
+
+    const isDecoyTrap =
+      DECOY_TRAP_PATHS.has(lowerPath) ||
+      lowerPath.startsWith('/wp-admin/') ||
+      lowerPath.startsWith('/cgi-bin/');
     const hasDotSegment = normalizedPath.split('/').some((seg) => seg === '..' || seg === '.');
     const isBlockedAdminPath = /^\/(admin|template\/admin)(\/|\.html|$)/i.test(normalizedPath);
     const isViteDevFirebaseModule =
@@ -615,12 +733,55 @@ async function bootstrap() {
     const isBlockedSensitiveFile =
       !isViteDevFirebaseModule &&
       (hasDotSegment ||
-        /^\/(\.env|\.git|\.aistudio|firebase-applet-config|firestore\.rules|firebase-blueprint|security_spec|walkthrough\.md|README\.md|pyproject\.toml|tsconfig\.json|package\.json|package-lock\.json|bun\.lock|eslint\.config|vite\.config|server\.ts|app(\/|$)|tests(\/|$)|dist(\/|$))/i.test(
+        /^\/(\.env|\.git|\.aistudio|firebase-applet-config|firestore\.rules|firebase-blueprint|security_spec|walkthrough\.md|README\.md|pyproject\.toml|requirements\.txt|tsconfig\.json|package\.json|package-lock\.json|bun\.lock|eslint\.config|vite\.config|server\.ts|app(\/|$)|tests(\/|$)|dist(\/|$))/i.test(
           normalizedPath
         ) ||
-        /^\/[^/]+\.(md|py|toml|ts|rules|lock|example|bak)$/i.test(normalizedPath));
+        /^\/[^/]+\.(md|py|toml|ts|rules|lock|example|bak|txt)$/i.test(normalizedPath));
+
+    if (
+      getActiveDeceptionStrikes(ipKey) >= DECEPTION_COOLDOWN_THRESHOLD &&
+      (isDecoyTrap || isBlockedAdminPath || isBlockedSensitiveFile || lowerPath.startsWith('/api/'))
+    ) {
+      recordDeceptionStrike(ipKey, 'cooldown_lock', normalizedPath);
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(429).json({ error: 'Rate cooldown active.', node: 'edge-decoy-01', status: 'locked' });
+      return;
+    }
+
+    if (EXPLOIT_PROBE_RE.test(rawUrl)) {
+      const strikes = recordDeceptionStrike(ipKey, 'exploit_probe', normalizedPath);
+      await waitDeceptionTarpit(strikes);
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(403).json({ error: 'Request blocked by security policy.', node: 'edge-decoy-01' });
+      return;
+    }
+
+    if (SCANNER_UA_RE.test(userAgent)) {
+      const strikes = recordDeceptionStrike(ipKey, 'scanner_ua', normalizedPath);
+      await waitDeceptionTarpit(strikes);
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(403).json({ error: 'Automated scanner signature blocked.', node: 'edge-decoy-01' });
+      return;
+    }
+
+    if (isDecoyTrap) {
+      const strikes = recordDeceptionStrike(ipKey, 'honeypot_trap', normalizedPath);
+      await waitDeceptionTarpit(strikes);
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+      res.setHeader('Cache-Control', 'no-store');
+      if (lowerPath.endsWith('.php') || lowerPath.includes('wp-admin') || lowerPath.includes('phpmyadmin')) {
+        res.status(401).type('text/html').send(DECOY_HTML_PAGE);
+      } else {
+        res.status(401).json({ error: 'Unauthorized node token.', node: 'edge-decoy-01', status: 'locked' });
+      }
+      return;
+    }
 
     if (isBlockedAdminPath || isBlockedSensitiveFile) {
+      recordDeceptionStrike(ipKey, isBlockedAdminPath ? 'admin_probe' : 'sensitive_probe', normalizedPath);
       res.setHeader('X-Robots-Tag', 'noindex, nofollow');
       res.setHeader('Cache-Control', 'no-store');
       const acceptsHtml = req.method === 'GET' && String(req.headers.accept || '').includes('text/html') && !req.xhr;
@@ -1501,6 +1662,12 @@ async function bootstrap() {
       }
 
       const body = (req.body || {}) as Record<string, unknown>;
+      const honeypotTrap = String(body.website || body._hp_trap || '').trim();
+      if (honeypotTrap) {
+        recordDeceptionStrike(getClientIpKey(req), 'form_honeypot', req.path);
+        res.json({ sent: true, id: 'DECOY-ACK' });
+        return;
+      }
       const referenceId = String(body.referenceId || '').trim().toUpperCase();
       const name = sanitizeHeaderLine(body.name, 120);
       const email = String(body.email || '').trim();

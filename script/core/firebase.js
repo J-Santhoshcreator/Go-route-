@@ -38,6 +38,8 @@ export const db = isBrowser
     ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
     : getFirestore(app);
 
+export const FIRESTORE_DATABASE_ID = firebaseConfig.firestoreDatabaseId || '(default)';
+
 export const auth = getAuth(app);
 
 export const googleProvider = new GoogleAuthProvider();

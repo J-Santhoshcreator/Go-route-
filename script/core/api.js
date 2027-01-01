@@ -5,6 +5,7 @@
 import { APP_CONFIG } from './config.js';
 import { createDemoState } from './demo-data.js';
 import {
+  FIRESTORE_DATABASE_ID,
   OperationType,
   auth,
   changeCurrentUserPassword,
@@ -3588,3 +3589,180 @@ export async function adminUpdateBusTicketConfig(busNumber, config = {}) {
     handleFirestoreError(error, OperationType.UPDATE, `buses/${code}`);
   }
 }
+
+const ADMIN_BACKUP_LIMIT_PER_COLLECTION = 500;
+const ADMIN_BACKUP_COLLECTIONS = Object.freeze([
+  'users',
+  'admins',
+  'staffRoster',
+  'staffPhoneRoster',
+  'buses',
+  'locations',
+  'locationRecords',
+  'routes',
+  'drivers',
+  'conductors',
+  'assignments',
+  'govtTicketFeed',
+  'privateBookings',
+  'extraTimeRequests',
+  'emergencyReports',
+  'contactMessages',
+  'activities',
+  'ticketLookups',
+  'seatLocks',
+  'ticketBookings',
+]);
+
+const SENSITIVE_BACKUP_KEYS = new Set([
+  'password',
+  'passwordHash',
+  'accessToken',
+  'refreshToken',
+  'idToken',
+  'secret',
+  'apiKey',
+]);
+
+function serializeBackupValue(value, seen = new WeakSet()) {
+  if (value === null || value === undefined) return value;
+  if (typeof value !== 'object') return value;
+
+  if (typeof value.toDate === 'function') {
+    return value.toDate().toISOString();
+  }
+  if (value instanceof Date) {
+    return value.toISOString();
+  }
+  if (
+    typeof value.seconds === 'number' &&
+    typeof value.nanoseconds === 'number' &&
+    Object.keys(value).length === 2
+  ) {
+    return new Date(value.seconds * 1000 + Math.floor(value.nanoseconds / 1e6)).toISOString();
+  }
+
+  if (seen.has(value)) return '[Circular]';
+  seen.add(value);
+
+  if (Array.isArray(value)) {
+    return value.map((item) => serializeBackupValue(item, seen));
+  }
+
+  const out = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (SENSITIVE_BACKUP_KEYS.has(k)) continue;
+    out[k] = serializeBackupValue(v, seen);
+  }
+  return out;
+}
+
+export async function adminExportDatabaseBackup() {
+  const adminSession = getAdminSession();
+  if (!adminSession) {
+    throw new Error('Administrator authentication required.');
+  }
+
+  if (APP_CONFIG.MODE !== 'firebase') {
+    const state = getState();
+    const collections = {};
+    const counts = {};
+    let totalDocuments = 0;
+
+    for (const colName of ADMIN_BACKUP_COLLECTIONS) {
+      const rows = Array.isArray(state[colName]) ? state[colName] : [];
+      const sliced = rows.slice(0, ADMIN_BACKUP_LIMIT_PER_COLLECTION).map((row) =>
+        serializeBackupValue(row)
+      );
+      collections[colName] = sliced;
+      counts[colName] = sliced.length;
+      totalDocuments += sliced.length;
+    }
+
+    return {
+      app: 'Go Route',
+      formatVersion: 1,
+      databaseId: 'local',
+      exportedAt: new Date().toISOString(),
+      exportedBy: adminSession.email || 'admin',
+      limitPerCollection: ADMIN_BACKUP_LIMIT_PER_COLLECTION,
+      counts,
+      totalDocuments,
+      truncatedCollections: [],
+      collections,
+    };
+  }
+
+  if (!auth.currentUser) {
+    throw new Error('Administrator sign-in session expired. Please sign in again.');
+  }
+
+  const collections = {};
+  const counts = {};
+  const truncatedCollections = [];
+  const errors = {};
+  let totalDocuments = 0;
+
+  const batchSize = 5;
+  for (let i = 0; i < ADMIN_BACKUP_COLLECTIONS.length; i += batchSize) {
+    const chunk = ADMIN_BACKUP_COLLECTIONS.slice(i, i + batchSize);
+    const results = await Promise.all(
+      chunk.map(async (colName) => {
+        try {
+          const snap = await getDocs(
+            query(collection(db, colName), limit(ADMIN_BACKUP_LIMIT_PER_COLLECTION))
+          );
+          const docs = snap.docs.map((docSnap) => ({
+            id: docSnap.id,
+            ...serializeBackupValue(docSnap.data() || {}),
+          }));
+          return { colName, docs, error: null };
+        } catch (error) {
+          return { colName, docs: null, error };
+        }
+      })
+    );
+
+    for (const { colName, docs, error } of results) {
+      if (error) {
+        if (error?.code === 'permission-denied') {
+          handleFirestoreError(error, OperationType.LIST, colName);
+        }
+        errors[colName] = error?.message || 'Unable to read collection.';
+        collections[colName] = [];
+        counts[colName] = 0;
+        continue;
+      }
+
+      collections[colName] = docs;
+      counts[colName] = docs.length;
+      totalDocuments += docs.length;
+      if (docs.length === ADMIN_BACKUP_LIMIT_PER_COLLECTION) {
+        truncatedCollections.push(colName);
+      }
+    }
+  }
+
+  try {
+    await logActivityToFirestore(
+      `Downloaded admin-only JSON database backup (${totalDocuments} records across ${ADMIN_BACKUP_COLLECTIONS.length} collections)`
+    );
+  } catch {
+    // Non-fatal: never block a completed backup download if activity logging fails.
+  }
+
+  return {
+    app: 'Go Route',
+    formatVersion: 1,
+    databaseId: FIRESTORE_DATABASE_ID,
+    exportedAt: new Date().toISOString(),
+    exportedBy: auth.currentUser.email || adminSession.email || 'admin',
+    limitPerCollection: ADMIN_BACKUP_LIMIT_PER_COLLECTION,
+    counts,
+    totalDocuments,
+    truncatedCollections,
+    errors: Object.keys(errors).length ? errors : undefined,
+    collections,
+  };
+}
+

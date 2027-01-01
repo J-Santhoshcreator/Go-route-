@@ -44,17 +44,31 @@
 
 ---
 
-## Environment Setup (No Secrets Committed)
+## How to Run This Project
 
-### 1. Install Dependencies
+### Prerequisites
+- **Node.js 20+** and **npm** (required for the primary Express + Vite app)
+- **Python 3.10+** and **pip** (optional, if running the secondary Flask + Socket.IO server or Python unit tests)
+- A **Firebase project** with Authentication & Cloud Firestore enabled
+
+### Step 1: Clone & Install Dependencies
 
 ```bash
+git clone <your-repo-url>
+cd goroute
+
+# Install Node.js frontend & Express backend packages
 npm install
+
+# (Optional) Install Python Flask backend packages
+python3 -m venv .venv
+source .venv/bin/activate   # On Windows: .venv\Scripts\activate
+pip install -r requirements.txt
 ```
 
-### 2. Configure `.env`
+### Step 2: Configure Environment Variables (`.env`)
 
-Copy `.env.example` to `.env` and fill in your credentials locally (`.env` is gitignored):
+Copy `.env.example` to `.env` locally (never commit `.env` to Git):
 
 ```bash
 cp .env.example .env
@@ -63,23 +77,24 @@ cp .env.example .env
 | Variable | Required | Description |
 | --- | --- | --- |
 | `VITE_APP_NAME` | No | Display name (`"Go Route"`) |
-| `PORT` | No | Express + Vite server port (default `3000`) |
+| `PORT` | No | Server port (default `3000`) |
 | `RAZORPAY_KEY_ID` | For payments | Razorpay Key ID (`rzp_test_...` or `rzp_live_...`) — server-side only |
 | `RAZORPAY_KEY_SECRET` | For payments | Razorpay Key Secret — server-side only, never exposed to client |
 | `RESEND_API_KEY` | For email | Resend API key — server-side only |
 | `RESEND_FROM_EMAIL` | For email | Sender address (defaults to `Go Route <onboarding@resend.dev>` for testing; use a verified domain in production) |
 | `RESEND_ADMIN_EMAIL` | Optional | Admin inbox for contact message copies and emergency report alerts |
-| `FLASK_SECRET_KEY` | Optional | Only needed if running the optional Python Flask backend (`app/`) |
+| `GEMINI_API_KEY` | Optional | Enables AI route auto-location estimation (`POST /api/ai/auto-locate`) |
+| `FLASK_SECRET_KEY` | Optional | Only needed when running the optional Python Flask backend (`app/`) |
 
-### 3. Configure Firebase
+### Step 3: Configure Firebase & Firestore Rules
 
-Copy `firebase-applet-config.example.json` to `firebase-applet-config.json` and populate your Firebase web app values (`firebase-applet-config.json` is gitignored):
+Copy `firebase-applet-config.example.json` to `firebase-applet-config.json` and fill in your Firebase web app config (`firebase-applet-config.json` is gitignored):
 
 ```bash
 cp firebase-applet-config.example.json firebase-applet-config.json
 ```
 
-Deploy Firestore security rules from your Firebase project:
+Deploy Firestore security rules to your Firebase project:
 
 ```bash
 firebase deploy --only firestore:rules
@@ -89,29 +104,37 @@ firebase deploy --only firestore:rules
 > - **Firebase Auth emails** (password reset & sign-in links): Set **Public-facing name** to `Go Route` in **Firebase Console → Project Settings → General** and customize templates under **Authentication → Templates**.
 > - **Google Sign-In consent screen**: Set **App name** to `Go Route` in **Google Cloud Console → APIs & Services → OAuth consent screen**. To replace the default `*.firebaseapp.com` domain in the popup, connect a verified custom domain in **Firebase Hosting / Auth**.
 
----
+### Step 4: Start the Application
 
-## Running, Building & Linting
+#### Option A — Primary Node.js (Express + Vite) Server (Recommended)
 
 ```bash
-# Development server (Express + Vite on http://localhost:3000)
+# 1. Start development server on http://localhost:3000
 npm run dev
 
-# Production build
+# 2. Build production bundle & run production server
 npm run build
-
-# Start production server
 npm start
 
-# Lint JavaScript & Firestore security rules
+# 3. Run ESLint checks (client JS + Firestore security rules)
 npm run lint
 ```
 
-### Optional Python Flask + Socket.IO Backend (`app/`)
+Once running, open:
+- **Passenger Portal**: `http://localhost:3000/` (and per-page templates under `/template/passenger/*.html`)
+- **Staff Portal**: `http://localhost:3000/staff`
+- **Admin Portal**: Accessed strictly via authenticated role-based sign-in inside the portal UI (direct `/admin` & `/template/admin/*` URLs are blocked at the edge)
+
+#### Option B — Optional Python Flask + Socket.IO Backend (`app/`)
 
 ```bash
-pip install -e .
+# Install dependencies from requirements.txt (inside your virtual environment)
+pip install -r requirements.txt
+
+# Run Python backend server (http://localhost:3000)
 python3 -m app.main
+
+# Run Python schema, deception security & route tests
 python3 -m unittest discover -s tests -v
 ```
 
@@ -133,14 +156,17 @@ python3 -m unittest discover -s tests -v
 
 ---
 
-## Security Practices
+## Security Practices & Cyber Deception Defense
 
-- **Zero Secrets in Git**: `.gitignore` blocks `.env*`, `firebase-applet-config.json`, service accounts, certificates, key files, and internal credentials documents.
-- **Server-Side Key Isolation**: `RAZORPAY_KEY_SECRET`, `RESEND_API_KEY`, and `RESEND_ADMIN_EMAIL` are read strictly in `server.ts` and never bundled into browser code.
-- **Payment Verification**: Razorpay payments are verified server-side with HMAC-SHA256 constant-time signature checks (`crypto.timingSafeEqual`) before locking seats.
-- **Email Abuse Protection**: Resend routes use fixed server-side HTML templates with strict escaping, header sanitization, per-IP rate limiting, and duplicate receipt prevention—no open-relay endpoint exists.
+Inspired by open-source **cyber-deception & honeypot frameworks** (such as web honeypot / active-defense `deception` architectures), both `server.ts` and `app/security/deception.py` actively detect, slow down, and mislead automated reconnaissance instead of passively returning plain errors:
+
+- **Honeypot Canary Traps**: Non-existent attacker targets (`/wp-login.php`, `/phpmyadmin`, `/actuator/env`, `/.aws/credentials`, `/.ssh/id_rsa`, `/api/internal/export-db`, `/backup.sql`, etc.) return zero-secret synthetic decoy responses (`401`/`404`) with `X-Robots-Tag: noindex, nofollow` and `Cache-Control: no-store`.
+- **Exploit & Scanner Detection**: Probes containing traversal sequences (`../`), null bytes, `<script` XSS, SQL `UNION SELECT`, JNDI lookups, or automated vulnerability scanner User-Agents (`sqlmap`, `nikto`, `gobuster`, `nuclei`, `nmap`, etc.) are trapped, logged in a bounded in-memory ring buffer, and blocked (`403`).
+- **Adaptive Tarpit & Cooldown Lock**: Repeated probes against traps, blocked admin paths (`/admin`, `/template/admin/*`), or sensitive files (`/.env`, `/.git`, `requirements.txt`, `firebase-applet-config.json`) accumulate per-IP strikes, trigger progressive tarpit delays on decoy routes, and enforce an automatic `429` cooldown lock.
+- **Form Bot Honeypot Guard**: Support form submissions containing hidden bot-trap fields (`website` / `_hp_trap`) receive a harmless synthetic acknowledgement without touching Resend email quotas.
+- **Zero Secrets in Git & Server-Side Isolation**: `.gitignore` excludes `.env*`, `firebase-applet-config.json`, service accounts, and keys; `RAZORPAY_KEY_SECRET`, `RESEND_API_KEY`, and `GEMINI_API_KEY` remain strictly server-side.
+- **Payment & Refund Integrity**: Razorpay payments are verified server-side with HMAC-SHA256 constant-time signature checks (`crypto.timingSafeEqual`), and `/api/payments/refund` requires a short-lived, single-use signed `refundToken`.
 - **Database Access Control**: Cloud Firestore Security Rules enforce role-based access control, atomic seat locking, and compulsory ticket/reference numbers on new extra-time requests and emergency reports.
-- **Credential Hygiene**: If an API key or secret is ever shared publicly or in chat, rotate it immediately in the provider dashboard (Razorpay, Resend, or Firebase/GCP).
 
 ---
 
@@ -173,14 +199,17 @@ goroute/
 │   ├── config.py                        # Paths, allowed prefixes, Firebase/Flask settings
 │   ├── main.py                          # Python entry point
 │   ├── models/schemas.py                # Validation & normalization helpers
+│   ├── security/deception.py            # Cyber-deception honeypot traps, scanner blocks & cooldown middleware
 │   ├── services/                        # auth_service.py, bus_summary_service.py, location_service.py, extra_time_service.py, bus_service.py
 │   └── routes/
 │       ├── __init__.py                  # Registers pages_bp, api_bp & Socket.IO handlers
 │       ├── sockets.py                   # Socket.IO room join/leave events
 │       ├── pages/                       # __init__.py, passenger_pages.py, staff_pages.py, admin_pages.py, assets.py
 │       └── api/                         # __init__.py, health.py, buses.py, locations.py, extra_time.py
-├── tests/                               # Python route & schema unit tests
-├── server.ts                            # Express + Vite server (Razorpay, Resend & AI proxy APIs)
+├── tests/                               # Python route, schema & cyber-deception unit tests
+├── requirements.txt                     # Python dependencies for pip install -r requirements.txt
+├── pyproject.toml                       # Python project & dependency metadata
+├── server.ts                            # Express + Vite server (Razorpay, Resend, AI proxy & cyber-deception defense)
 ├── package.json                         # Dependencies & npm scripts
 ├── vite.config.js                       # Vite MPA build configuration
 ├── eslint.config.mjs                    # ESLint configuration (script/**/*.js & firestore.rules)
