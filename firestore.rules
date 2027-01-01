@@ -153,7 +153,8 @@ service cloud.firestore {
           'departureTime', 'tripStatus', 'active', 'qrActive', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'busNumber', 'displayCode', 'type', 'origin', 'destination',
+          'id', 'busNumber', 'displayCode', 'type', 'bookingMode', 'serviceScope',
+          'platformBay', 'frequencyNote', 'origin', 'destination',
           'departureTime', 'tripStatus', 'activeTripCode', 'routeId', 'driverId',
           'conductorId', 'driverSummary', 'conductorSummary', 'qrPhotoUrl', 'active', 'qrActive',
           'destinationProgress', 'ticketConfig', 'createdAt', 'updatedAt'
@@ -162,6 +163,10 @@ service cloud.firestore {
         && isValidId(data.busNumber)
         && isShortStr(data.displayCode, 2, 40)
         && data.type in ['Government', 'Private']
+        && (!('bookingMode' in data) || data.bookingMode == null || data.bookingMode in ['Booking', 'Walk-In'])
+        && (!('serviceScope' in data) || data.serviceScope == null || data.serviceScope in ['District', 'Inter-District', 'Inter-State'])
+        && isOptStr(data, 'platformBay', 40)
+        && isOptStr(data, 'frequencyNote', 80)
         && isShortStr(data.origin, 1, 160)
         && isShortStr(data.destination, 1, 160)
         && isShortStr(data.departureTime, 1, 20)
@@ -185,7 +190,8 @@ service cloud.firestore {
       return data.keys().hasAll(['busNumber', 'status', 'currentLabel', 'lastUpdated', 'updatedAt'])
         && data.keys().hasOnly([
           'busNumber', 'status', 'lat', 'lng', 'accuracy', 'currentLabel',
-          'lastUpdated', 'nextStopDistanceKm', 'nextStopEtaMin', 'updatedByUid', 'updatedAt'
+          'lastUpdated', 'nextStopDistanceKm', 'nextStopEtaMin',
+          'occupancyStatus', 'occupancyUpdatedAt', 'updatedByUid', 'updatedAt'
         ])
         && isValidId(data.busNumber)
         && data.status in ['live', 'stale', 'unavailable', 'disconnected']
@@ -196,6 +202,8 @@ service cloud.firestore {
         && isShortStr(data.lastUpdated, 1, 64)
         && isOptNum(data, 'nextStopDistanceKm', 0, 10000)
         && isOptNum(data, 'nextStopEtaMin', 0, 10000)
+        && (!('occupancyStatus' in data) || data.occupancyStatus == null || data.occupancyStatus in ['Available', 'Few Seats', 'Standing Only', 'Full'])
+        && isOptStr(data, 'occupancyUpdatedAt', 64)
         && isOptStr(data, 'updatedByUid', 128)
         && data.updatedAt is timestamp;
     }
@@ -411,6 +419,45 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidRouteAudit(data) {
+      return data.keys().hasAll([
+          'id', 'routeId', 'routeName', 'origin', 'destination',
+          'enteredDistanceKm', 'verdict', 'routeCorrect', 'distanceCorrect',
+          'confidence', 'summary', 'issues', 'suggestedStopsOrder',
+          'model', 'checkedAt', 'checkedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'routeId', 'routeName', 'origin', 'destination',
+          'enteredDistanceKm', 'estimatedDistanceKm', 'differenceKm',
+          'verdict', 'routeCorrect', 'distanceCorrect', 'confidence',
+          'summary', 'issues', 'suggestedStopsOrder',
+          'model', 'checkedAt', 'checkedByUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.routeId)
+        && isShortStr(data.routeName, 1, 160)
+        && isShortStr(data.origin, 1, 160)
+        && isShortStr(data.destination, 1, 160)
+        && (data.enteredDistanceKm is int || data.enteredDistanceKm is float)
+        && data.enteredDistanceKm >= 0 && data.enteredDistanceKm <= 20000
+        && (!('estimatedDistanceKm' in data) || data.estimatedDistanceKm == null || ((data.estimatedDistanceKm is int || data.estimatedDistanceKm is float) && data.estimatedDistanceKm >= 0 && data.estimatedDistanceKm <= 20000))
+        && (!('differenceKm' in data) || data.differenceKm == null || ((data.differenceKm is int || data.differenceKm is float) && data.differenceKm >= -20000 && data.differenceKm <= 20000))
+        && data.verdict in ['correct', 'warning', 'wrong']
+        && data.routeCorrect is bool
+        && data.distanceCorrect is bool
+        && data.confidence in ['high', 'medium', 'low']
+        && isShortStr(data.summary, 1, 600)
+        && data.issues is list && data.issues.size() <= 15
+        && (data.issues.size() == 0 || data.issues[0] is string)
+        && data.suggestedStopsOrder is list && data.suggestedStopsOrder.size() <= 50
+        && (data.suggestedStopsOrder.size() == 0 || data.suggestedStopsOrder[0] is string)
+        && isShortStr(data.model, 1, 64)
+        && isShortStr(data.checkedAt, 1, 64)
+        && isShortStr(data.checkedByUid, 1, 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidTicketBooking(data) {
       return data.keys().hasAll([
           'bookingId', 'busNumber', 'busType', 'travelDate', 'departureTime',
@@ -422,7 +469,10 @@ service cloud.firestore {
           'boardingStop', 'dropStop', 'seatNumbers', 'seatCount', 'farePerSeat', 'totalFare',
           'passengerName', 'passengerPhone', 'passengerEmail', 'deviceId', 'ownerUid',
           'paymentProvider', 'paymentStatus', 'paymentId', 'paymentOrderId', 'paymentCurrency', 'paidAt',
-          'seatAttributes', 'status', 'bookedAt', 'createdAt', 'updatedAt'
+          'seatAttributes', 'status',
+          'cancelledAt', 'cancelledBy', 'cancellationReason',
+          'refundPercent', 'refundAmount', 'cancellationFee', 'refundTier', 'refundStatus',
+          'bookedAt', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.bookingId)
         && isValidId(data.busNumber)
@@ -452,6 +502,14 @@ service cloud.firestore {
         && isOptStr(data, 'paymentCurrency', 8)
         && isOptStr(data, 'paidAt', 64)
         && data.status in ['Confirmed', 'Cancelled']
+        && isOptStr(data, 'cancelledAt', 64)
+        && (!('cancelledBy' in data) || data.cancelledBy == null || data.cancelledBy in ['passenger', 'admin'])
+        && isOptStr(data, 'cancellationReason', 240)
+        && (!('refundPercent' in data) || data.refundPercent == null || ((data.refundPercent is int || data.refundPercent is float) && data.refundPercent >= 0 && data.refundPercent <= 100))
+        && (!('refundAmount' in data) || data.refundAmount == null || ((data.refundAmount is int || data.refundAmount is float) && data.refundAmount >= 0 && data.refundAmount <= 200000))
+        && (!('cancellationFee' in data) || data.cancellationFee == null || ((data.cancellationFee is int || data.cancellationFee is float) && data.cancellationFee >= 0 && data.cancellationFee <= 200000))
+        && isOptStr(data, 'refundTier', 120)
+        && (!('refundStatus' in data) || data.refundStatus == null || data.refundStatus in ['Pending', 'Refunded', 'No Refund', 'None'])
         && isShortStr(data.bookedAt, 1, 64)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -593,7 +651,8 @@ service cloud.firestore {
           isAdmin()
           || incoming().diff(existing()).affectedKeys().hasOnly([
             'status', 'lat', 'lng', 'accuracy', 'currentLabel',
-            'lastUpdated', 'nextStopDistanceKm', 'nextStopEtaMin', 'updatedByUid', 'updatedAt'
+            'lastUpdated', 'nextStopDistanceKm', 'nextStopEtaMin',
+            'occupancyStatus', 'occupancyUpdatedAt', 'updatedByUid', 'updatedAt'
           ])
         );
       allow delete: if isValidId(busNumber) && isAdmin();
@@ -879,12 +938,23 @@ service cloud.firestore {
           )
         );
       allow update: if isValidId(ticketKey)
-        && isStaff()
         && isValidTicketLookup(incoming())
         && incoming().ticketKey == existing().ticketKey
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && exists(/databases/$(database)/documents/buses/$(incoming().busNumber));
+        && exists(/databases/$(database)/documents/buses/$(incoming().busNumber))
+        && (
+          isStaff()
+          || (
+            isVerifiedUser()
+            && incoming().busNumber == existing().busNumber
+            && incoming().sourceType == existing().sourceType
+            && incoming().active == false
+            && get(/databases/$(database)/documents/ticketBookings/$(ticketKey)).data.ownerUid == request.auth.uid
+            && getAfter(/databases/$(database)/documents/ticketBookings/$(ticketKey)).data.status == 'Cancelled'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['active', 'updatedAt'])
+          )
+        );
       allow delete: if isValidId(ticketKey) && isAdmin();
     }
 
@@ -902,7 +972,15 @@ service cloud.firestore {
         && getAfter(/databases/$(database)/documents/ticketBookings/$(incoming().bookingId)).data.travelDate == incoming().travelDate
         && incoming().seatNumber in getAfter(/databases/$(database)/documents/ticketBookings/$(incoming().bookingId)).data.seatNumbers;
       allow update: if false;
-      allow delete: if isValidId(lockId) && isAdmin();
+      allow delete: if isValidId(lockId) && (
+        isAdmin()
+        || (
+          isVerifiedUser()
+          && existing().bookingId is string
+          && get(/databases/$(database)/documents/ticketBookings/$(existing().bookingId)).data.ownerUid == request.auth.uid
+          && getAfter(/databases/$(database)/documents/ticketBookings/$(existing().bookingId)).data.status == 'Cancelled'
+        )
+      );
     }
 
     match /ticketBookings/{bookingId} {
@@ -919,15 +997,70 @@ service cloud.firestore {
         && existsAfter(/databases/$(database)/documents/ticketLookups/$(bookingId))
         && existsAfter(/databases/$(database)/documents/seatLocks/$(incoming().busNumber + '_' + incoming().travelDate + '_' + incoming().seatNumbers[0]));
       allow update: if isValidId(bookingId)
-        && isAdmin()
         && isValidTicketBooking(incoming())
         && incoming().bookingId == existing().bookingId
         && incoming().busNumber == existing().busNumber
         && incoming().travelDate == existing().travelDate
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'passengerName', 'passengerPhone', 'totalFare', 'seatAttributes', 'updatedAt']);
+        && (
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'paymentStatus', 'passengerName', 'passengerPhone', 'totalFare', 'seatAttributes',
+              'cancelledAt', 'cancelledBy', 'cancellationReason',
+              'refundPercent', 'refundAmount', 'cancellationFee', 'refundTier', 'refundStatus',
+              'updatedAt'
+            ])
+          )
+          || (
+            isVerifiedUser()
+            && ('ownerUid' in existing())
+            && existing().ownerUid != null
+            && existing().ownerUid == request.auth.uid
+            && existing().status == 'Confirmed'
+            && incoming().status == 'Cancelled'
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().totalFare == existing().totalFare
+            && incoming().farePerSeat == existing().farePerSeat
+            && incoming().seatCount == existing().seatCount
+            && incoming().seatNumbers == existing().seatNumbers
+            && incoming().passengerName == existing().passengerName
+            && incoming().passengerPhone == existing().passengerPhone
+            && incoming().cancelledBy == 'passenger'
+            && (!('refundAmount' in incoming()) || (incoming().refundAmount >= 0 && incoming().refundAmount <= existing().totalFare))
+            && (!('cancellationFee' in incoming()) || (incoming().cancellationFee >= 0 && incoming().cancellationFee <= existing().totalFare))
+            && (!('refundAmount' in incoming()) || !('cancellationFee' in incoming()) || (incoming().refundAmount + incoming().cancellationFee <= existing().totalFare + 0.01))
+            && (!('refundStatus' in incoming()) || incoming().refundStatus in ['Pending', 'No Refund', 'None'])
+            && (!('paymentStatus' in incoming()) || (('paymentStatus' in existing()) && incoming().paymentStatus == existing().paymentStatus))
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'cancelledAt', 'cancelledBy', 'cancellationReason',
+              'refundPercent', 'refundAmount', 'cancellationFee', 'refundTier', 'refundStatus',
+              'updatedAt'
+            ])
+          )
+        );
       allow delete: if isValidId(bookingId) && isAdmin();
+    }
+
+    match /routeAudits/{auditId} {
+      allow get: if isValidId(auditId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(auditId)
+        && isAdmin()
+        && isValidRouteAudit(incoming())
+        && incoming().id == auditId
+        && incoming().checkedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(auditId)
+        && isAdmin()
+        && isValidRouteAudit(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().checkedByUid == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(auditId) && isAdmin();
     }
   }
 }

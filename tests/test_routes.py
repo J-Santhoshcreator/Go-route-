@@ -130,5 +130,97 @@ class TestGoRouteRoutes(unittest.TestCase):
         self.assertEqual(missing.status_code, 404)
 
 
+class TestAiRouteService(unittest.TestCase):
+    def setUp(self):
+        from app.services.ai_route_service import reset_ai_state
+
+        reset_ai_state()
+
+    def test_ai_status_shape(self):
+        from app.services.ai_route_service import ai_status
+
+        status = ai_status()
+        self.assertIn("enabled", status)
+        self.assertIn("model", status)
+
+    def test_check_and_rearrange_require_api_key(self):
+        import os
+        from unittest.mock import patch
+        from app.services.ai_route_service import ai_check_route, ai_rearrange_route
+
+        with patch.dict(os.environ, {"GEMINI_API_KEY": ""}, clear=False):
+            c_status, c_body = ai_check_route({"origin": "Chennai", "destination": "Madurai", "distanceKm": 460})
+            r_status, r_body = ai_rearrange_route({"origin": "Chennai", "destination": "Madurai", "distanceKm": 460})
+        self.assertEqual(c_status, 503)
+        self.assertIn("error", c_body)
+        self.assertEqual(r_status, 503)
+        self.assertIn("error", r_body)
+
+    def test_rearrange_preserves_stops_and_monotonic_distances(self):
+        from app.services.ai_route_service import (
+            build_rearranged_response,
+            normalize_stops_for_rearrange,
+        )
+
+        raw_stops = [
+            {"name": "Chennai", "distanceKm": 0, "eta": "08:00"},
+            {"name": "Trichy", "distanceKm": 330, "eta": "14:00"},
+            {"name": "Villupuram", "distanceKm": 160, "eta": "11:00"},
+            {"name": "Tindivanam", "distanceKm": 120, "eta": "10:15"},
+            {"name": "Madurai", "distanceKm": 520, "eta": "17:00"},
+        ]
+        normalized, intermediates = normalize_stops_for_rearrange("Chennai", "Madurai", raw_stops)
+        self.assertEqual(len(intermediates), 3)
+
+        # Intentionally omit Tindivanam & give out-of-order distance to verify invariants
+        parsed = {
+            "totalDistanceKm": 462,
+            "orderedIntermediateStops": [
+                {"originalIndex": 2, "name": "Villupuram", "distanceKm": 165, "eta": "11:00"},
+                {"originalIndex": 1, "name": "Trichy", "distanceKm": 150, "eta": "14:00"},
+            ],
+            "originEta": "08:00",
+            "destinationEta": "16:30",
+            "confidence": "high",
+            "summary": "Reordered Villupuram before Trichy.",
+        }
+        result = build_rearranged_response(
+            origin="Chennai",
+            destination="Madurai",
+            route_name="Chennai – Madurai",
+            previous_distance_km=520,
+            departure_time="08:00",
+            normalized_inputs=normalized,
+            intermediates=intermediates,
+            parsed=parsed,
+        )
+
+        ordered = result["orderedStops"]
+        self.assertEqual(ordered[0]["name"], "Chennai")
+        self.assertEqual(ordered[0]["distanceKm"], 0.0)
+        self.assertEqual(ordered[-1]["name"], "Madurai")
+        self.assertEqual(ordered[-1]["distanceKm"], 462.0)
+        self.assertEqual({s["name"] for s in ordered}, {"Chennai", "Villupuram", "Trichy", "Tindivanam", "Madurai"})
+        dists = [s["distanceKm"] for s in ordered]
+        self.assertEqual(dists, sorted(dists))
+        self.assertTrue(result["changedOrder"])
+        self.assertTrue(result["changedDistance"])
+
+    def test_clamp_coord_and_rate_limit(self):
+        from app.services.ai_route_service import check_rate_limit, clamp_coord_to_corridor
+
+        stops = [
+            {"name": "A", "lat": 13.0, "lng": 80.2},
+            {"name": "B", "lat": 12.0, "lng": 79.8},
+        ]
+        clamped = clamp_coord_to_corridor(50.0, 100.0, stops, 0)
+        self.assertLessEqual(clamped["lat"], 13.26)
+        self.assertLessEqual(clamped["lng"], 80.31)
+
+        self.assertTrue(check_rate_limit("test-bucket", max_requests=2, window_sec=60.0))
+        self.assertTrue(check_rate_limit("test-bucket", max_requests=2, window_sec=60.0))
+        self.assertFalse(check_rate_limit("test-bucket", max_requests=2, window_sec=60.0))
+
+
 if __name__ == "__main__":
     unittest.main()

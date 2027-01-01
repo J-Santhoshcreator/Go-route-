@@ -2,10 +2,21 @@
  * Passenger Bus Overview Page (Assigned Crew + Vertical Route Timeline)
  */
 import { requestAiAutoLocation, shouldUseAiAutoLocate } from '../../core/ai-auto-locate.js';
-import { getBusDetailsSync, logoutPassengerSession, lookupBus } from '../../core/api.js';
+import {
+  computeSeatFare,
+  getBusDetailsSync,
+  logoutPassengerSession,
+  lookupBus,
+} from '../../core/api.js';
+import {
+  getBusServiceScope,
+  getOccupancyMeta,
+  getOrderedStopNames,
+  isWalkInBus,
+} from '../../core/transit.js';
 import { icons } from '../../core/icons.js';
 import { onLocationUpdate } from '../../core/realtime.js';
-import { getPassengerSession } from '../../core/store.js';
+import { getPassengerSession, getState } from '../../core/store.js';
 import { renderBusAnimation, renderBusSkeleton } from '../../core/ui.js';
 import {
   escapeHtml,
@@ -64,6 +75,13 @@ export async function renderBusHomePage(root, busNumber, _navigate) {
       pSession && normalizeBusNumber(pSession.busNumber) === normalizeBusNumber(currentBus.busNumber)
         ? pSession.ticketNumber
         : '';
+    const walkIn = isWalkInBus(currentBus);
+    const serviceScope = getBusServiceScope(currentBus);
+    const occupancyMeta = getOccupancyMeta(loc?.occupancyStatus);
+    const stopNames = getOrderedStopNames(currentBus, getState().routes || []);
+    const defaultFromStop = stopNames[0] || currentBus.origin || '';
+    const defaultToStop = stopNames[stopNames.length - 1] || currentBus.destination || '';
+    const initialStageFare = computeSeatFare(currentBus, defaultFromStop, defaultToStop);
     let myStopId = getDefaultPassengerStopId(currentBus.busNumber, orderedStops, pSession);
 
     const busMarkerHtml = `
@@ -90,7 +108,12 @@ export async function renderBusHomePage(root, busNumber, _navigate) {
               <div class="row-wrap">
                 <span class="p-bus-number">${escapeHtml(currentBus.displayCode || currentBus.busNumber)}</span>
                 <span class="badge p-badge-light">${escapeHtml(currentBus.type)}</span>
+                <span class="badge p-badge-light">${escapeHtml(serviceScope)}</span>
+                ${walkIn ? '<span class="badge badge--warning">Walk-In · Non-Booking</span>' : ''}
                 <span class="badge p-badge-light">${escapeHtml(currentBus.tripStatus)}</span>
+                <span id="overview-occupancy-badge" class="badge ${occupancyMeta ? occupancyMeta.badgeClass : 'p-badge-light'}" ${occupancyMeta ? '' : 'hidden'}>
+                  ${escapeHtml(occupancyMeta ? occupancyMeta.label : '')}
+                </span>
                 ${activeTicket ? `<span class="badge p-badge-light mono">Ticket: ${escapeHtml(activeTicket)}</span>` : ''}
               </div>
               <div class="p-bus-route-headline mt-2">
@@ -100,18 +123,25 @@ export async function renderBusHomePage(root, busNumber, _navigate) {
               </div>
             </div>
             <div class="row-wrap">
-              <a href="#/book/${encodeURIComponent(currentBus.busNumber)}" class="btn btn--primary btn--sm">
-                ${icons.ticket(15)}
-                <span>Book Seat</span>
-              </a>
+              ${
+                walkIn
+                  ? `<a href="#/corridor" class="btn btn--primary btn--sm">
+                      ${icons.search(15)}
+                      <span>All Corridor Buses</span>
+                    </a>`
+                  : `<a href="#/book/${encodeURIComponent(currentBus.busNumber)}" class="btn btn--primary btn--sm">
+                      ${icons.ticket(15)}
+                      <span>Book Seat</span>
+                    </a>`
+              }
               <a href="#/" id="change-bus-btn" class="btn btn--secondary btn--sm">Switch Ticket / Bus</a>
             </div>
           </div>
 
           <div class="p-bus-header__meta">
             <div>
-              <div class="p-bus-stat-label">Departure</div>
-              <div class="p-bus-stat-value tabular">${escapeHtml(currentBus.departureTime)}</div>
+              <div class="p-bus-stat-label">Departure${currentBus.platformBay ? ' · Platform' : ''}</div>
+              <div class="p-bus-stat-value tabular">${escapeHtml(currentBus.departureTime)}${currentBus.platformBay ? ` · ${escapeHtml(currentBus.platformBay)}` : ''}</div>
             </div>
             <div>
               <div class="p-bus-stat-label">Route</div>
@@ -123,6 +153,46 @@ export async function renderBusHomePage(root, busNumber, _navigate) {
             </div>
           </div>
         </section>
+
+        ${
+          walkIn
+            ? `<section class="card stack-sm" aria-label="Walk-in bus information and stage fare estimator">
+                <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+                  <div>
+                    <h2 class="card__title">Walk-In / Non-Booking Service</h2>
+                    <p class="text-xs text-muted mt-1">
+                      No online booking required — board directly and purchase a paper ticket from the conductor.${currentBus.frequencyNote ? ` ${escapeHtml(currentBus.frequencyNote)}.` : ''}
+                    </p>
+                  </div>
+                  <span id="walkin-occupancy-pill" class="badge ${occupancyMeta ? occupancyMeta.badgeClass : 'badge--neutral'}">
+                    ${escapeHtml(occupancyMeta ? occupancyMeta.label : 'Crowd Status: Pending')}
+                  </span>
+                </div>
+                ${
+                  stopNames.length >= 2
+                    ? `<div class="form-grid" style="align-items:end;">
+                        <div class="form-field">
+                          <label for="stage-fare-from" class="form-label">From Stop</label>
+                          <select id="stage-fare-from" class="select">
+                            ${stopNames.map((n, idx) => `<option value="${escapeHtml(n)}" ${idx === 0 ? 'selected' : ''}>${escapeHtml(n)}</option>`).join('')}
+                          </select>
+                        </div>
+                        <div class="form-field">
+                          <label for="stage-fare-to" class="form-label">To Stop</label>
+                          <select id="stage-fare-to" class="select">
+                            ${stopNames.map((n, idx) => `<option value="${escapeHtml(n)}" ${idx === stopNames.length - 1 ? 'selected' : ''}>${escapeHtml(n)}</option>`).join('')}
+                          </select>
+                        </div>
+                        <div class="form-field">
+                          <div class="kv-item__label">Estimated Conductor Fare</div>
+                          <div id="stage-fare-output" class="kv-item__value tabular font-semibold" style="font-size:var(--text-lg); color:var(--color-primary);">₹${initialStageFare}</div>
+                        </div>
+                      </div>`
+                    : ''
+                }
+              </section>`
+            : ''
+        }
 
         <div id="my-stop-arrival-host">
           ${renderMyStopArrivalCard({
@@ -388,6 +458,17 @@ export async function renderBusHomePage(root, busNumber, _navigate) {
       });
     });
 
+    const stageFromSel = root.querySelector('#stage-fare-from');
+    const stageToSel = root.querySelector('#stage-fare-to');
+    const stageOut = root.querySelector('#stage-fare-output');
+    const syncStageFare = () => {
+      if (!stageFromSel || !stageToSel || !stageOut) return;
+      const fare = computeSeatFare(currentBus, stageFromSel.value, stageToSel.value);
+      stageOut.textContent = `₹${fare}`;
+    };
+    stageFromSel?.addEventListener('change', syncStageFare);
+    stageToSel?.addEventListener('change', syncStageFare);
+
     return { syncMyStopUI };
   };
 
@@ -444,6 +525,20 @@ export async function renderBusHomePage(root, busNumber, _navigate) {
         const currentStopSel = root.querySelector('#home-my-stop-select')?.value;
         if (currentStopSel) {
           homeHandles.syncMyStopUI(currentStopSel, realLive ? payload.location : activeHomeAiLoc || payload.location);
+        }
+      }
+      if (payload.location?.occupancyStatus) {
+        const meta = getOccupancyMeta(payload.location.occupancyStatus);
+        const hdrBadge = root.querySelector('#overview-occupancy-badge');
+        const walkinBadge = root.querySelector('#walkin-occupancy-pill');
+        if (hdrBadge && meta) {
+          hdrBadge.textContent = meta.label;
+          hdrBadge.className = `badge ${meta.badgeClass}`;
+          hdrBadge.hidden = false;
+        }
+        if (walkinBadge && meta) {
+          walkinBadge.textContent = meta.label;
+          walkinBadge.className = `badge ${meta.badgeClass}`;
         }
       }
     })

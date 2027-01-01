@@ -4,8 +4,8 @@
 import {
   getBusDetailsSync,
   staffAddPrivateBooking,
-  staffIssueGovtTicket,
 } from '../../core/api.js';
+import { isWalkInBus } from '../../core/transit.js';
 import { getState } from '../../core/store.js';
 import { setButtonLoading, showToast } from '../../core/ui.js';
 import { escapeHtml, normalizeBusNumber } from '../../core/utils.js';
@@ -14,16 +14,23 @@ import { renderStaffShell, wireLogout } from './shared.js';
 export function renderVerificationSection(root, session, navigate) {
   const assignedBusNumber = normalizeBusNumber(session.assignedBusNumber);
   const assignedBus = assignedBusNumber ? getBusDetailsSync(assignedBusNumber) : null;
-  let activeMode = assignedBus?.type === 'Private' ? 'private' : 'govt';
+  const isPrivateBus = assignedBus?.type === 'Private';
+  const isGovtBus = assignedBus?.type === 'Government';
+  const isBookingBus = Boolean(assignedBus && !isWalkInBus(assignedBus));
+  const availableTabs = assignedBus
+    ? [
+        ...(isGovtBus ? [{ id: 'govt', label: 'Government Ticket Feed' }] : []),
+        ...(isPrivateBus ? [{ id: 'private', label: 'Private Passenger List' }] : []),
+        ...(isBookingBus ? [{ id: 'online', label: 'Online Seat Bookings' }] : []),
+      ]
+    : [];
+  let activeMode = availableTabs[0]?.id || 'none';
 
   const draw = () => {
     const s = getState();
     const matchesAssignedBus = (busNum) =>
       Boolean(assignedBusNumber) && normalizeBusNumber(busNum) === assignedBusNumber;
 
-    const govtBuses = s.buses.filter(
-      (b) => b.type === 'Government' && matchesAssignedBus(b.busNumber)
-    );
     const privateBuses = s.buses.filter(
       (b) => b.type === 'Private' && matchesAssignedBus(b.busNumber)
     );
@@ -57,17 +64,28 @@ export function renderVerificationSection(root, session, navigate) {
               }
             </p>
           </div>
-          <div class="segmented" role="tablist" aria-label="Verification source">
-            <button type="button" class="segmented__btn ${activeMode === 'govt' ? 'is-active' : ''}" data-ver-tab="govt">Government Ticket Feed</button>
-            <button type="button" class="segmented__btn ${activeMode === 'private' ? 'is-active' : ''}" data-ver-tab="private">Private Passenger List</button>
-            <button type="button" class="segmented__btn ${activeMode === 'online' ? 'is-active' : ''}" data-ver-tab="online">Online Seat Bookings</button>
-          </div>
+          ${
+            availableTabs.length > 1
+              ? `<div class="segmented" role="tablist" aria-label="Verification source">
+                  ${availableTabs
+                    .map(
+                      (tab) =>
+                        `<button type="button" class="segmented__btn ${activeMode === tab.id ? 'is-active' : ''}" data-ver-tab="${tab.id}">${escapeHtml(tab.label)}</button>`
+                    )
+                    .join('')}
+                </div>`
+              : ''
+          }
         </div>
 
         ${
-          activeMode === 'govt'
-            ? `<div class="s-inbox-grid">
-                <section class="card stack-md">
+          activeMode === 'none'
+            ? `<section class="card empty-state">
+                <p class="empty-state__title">No bus assigned</p>
+                <p class="empty-state__desc">Your passenger list will appear here once an administrator assigns you to a government or private bus.</p>
+              </section>`
+            : activeMode === 'govt'
+              ? `<section class="card stack-md">
                   <div class="card__header" style="margin-bottom:0;">
                     <h2 class="card__title">Ticket Machine Records (${escapeHtml(busLabel)})</h2>
                     <span class="badge badge--govt">${tickets.length} issued</span>
@@ -96,48 +114,14 @@ export function renderVerificationSection(root, session, navigate) {
                                   </tr>`
                                 )
                                 .join('')
-                            : `<tr><td colspan="4" style="text-align:center; padding:24px; color:var(--color-text-secondary);">${
-                                assignedBusNumber
-                                  ? `No ticket-machine records received yet for ${escapeHtml(busLabel)}.`
-                                  : 'Assign a bus to view ticket-machine records.'
-                              }</td></tr>`
+                            : `<tr><td colspan="4" style="text-align:center; padding:24px; color:var(--color-text-secondary);">No ticket-machine records received yet for ${escapeHtml(busLabel)}.</td></tr>`
                         }
                       </tbody>
                     </table>
                   </div>
-                </section>
-
-                <form id="issue-ticket-form" class="card stack-md" novalidate>
-                  <div class="card__header" style="margin-bottom:0;">
-                    <h2 class="card__title">Issue Ticket (Conductor Machine)</h2>
-                  </div>
-                  <p class="text-xs text-muted">
-                    Records a ticket issued by the conductor's ticket machine for your assigned bus and automatically verifies matching passenger requests.
-                  </p>
-                  <div class="form-field">
-                    <label for="tk-bus" class="form-label">Assigned Government Bus</label>
-                    <select id="tk-bus" name="busNumber" class="select" required>
-                      ${
-                        govtBuses.length
-                          ? govtBuses.map((b) => `<option value="${escapeHtml(b.busNumber)}" selected>${escapeHtml(b.displayCode || b.busNumber)} — ${escapeHtml(b.origin)}</option>`).join('')
-                          : `<option value="">${assignedBusNumber ? 'Assigned bus is not a Government bus' : 'No bus assigned'}</option>`
-                      }
-                    </select>
-                  </div>
-                  <div class="form-field">
-                    <label for="tk-id" class="form-label">Ticket ID</label>
-                    <input id="tk-id" name="ticketId" class="input mono" required placeholder="e.g. TKT-4021-701" />
-                  </div>
-                  <div class="form-field">
-                    <label for="tk-name" class="form-label">Passenger Name</label>
-                    <input id="tk-name" name="passengerName" class="input" required placeholder="Passenger full name" />
-                  </div>
-                  <p id="tk-err" class="form-error" hidden></p>
-                  <button type="submit" id="tk-submit-btn" class="btn btn--primary" ${govtBuses.length ? '' : 'disabled'}>Record Issued Ticket</button>
-                </form>
-              </div>`
+                </section>`
             : activeMode === 'private'
-              ? `<div class="s-inbox-grid">
+              ? `<div class="${isBookingBus ? 's-inbox-grid' : ''}">
                   <section class="card stack-md">
                     <div class="card__header" style="margin-bottom:0;">
                       <h2 class="card__title">Private Bus Passenger List (${escapeHtml(busLabel)})</h2>
@@ -167,45 +151,46 @@ export function renderVerificationSection(root, session, navigate) {
                                     </tr>`
                                   )
                                   .join('')
-                              : `<tr><td colspan="4" style="text-align:center; padding:24px; color:var(--color-text-secondary);">${
-                                  assignedBusNumber
-                                    ? `No private passenger bookings listed yet for ${escapeHtml(busLabel)}.`
-                                    : 'Assign a bus to view private passenger bookings.'
-                                }</td></tr>`
+                              : `<tr><td colspan="4" style="text-align:center; padding:24px; color:var(--color-text-secondary);">No private passenger bookings listed yet for ${escapeHtml(busLabel)}.</td></tr>`
                           }
                         </tbody>
                       </table>
                     </div>
                   </section>
 
-                  <form id="add-booking-form" class="card stack-md" novalidate>
-                    <div class="card__header" style="margin-bottom:0;">
-                      <h2 class="card__title">Add Booking Record</h2>
-                    </div>
-                    <p class="text-xs text-muted">
-                      Add a confirmed booking reference for your assigned private bus to verify passengers automatically when they submit requests.
-                    </p>
-                    <div class="form-field">
-                      <label for="bk-bus" class="form-label">Assigned Private Bus</label>
-                      <select id="bk-bus" name="busNumber" class="select" required>
-                        ${
-                          privateBuses.length
-                            ? privateBuses.map((b) => `<option value="${escapeHtml(b.busNumber)}" selected>${escapeHtml(b.displayCode || b.busNumber)} — ${escapeHtml(b.origin)}</option>`).join('')
-                            : `<option value="">${assignedBusNumber ? 'Assigned bus is not a Private bus' : 'No bus assigned'}</option>`
-                        }
-                      </select>
-                    </div>
-                    <div class="form-field">
-                      <label for="bk-ref" class="form-label">Booking Reference ID</label>
-                      <input id="bk-ref" name="referenceId" class="input mono" required placeholder="e.g. BKG-8842-310" />
-                    </div>
-                    <div class="form-field">
-                      <label for="bk-name" class="form-label">Passenger Name</label>
-                      <input id="bk-name" name="passengerName" class="input" required placeholder="Passenger full name" />
-                    </div>
-                    <p id="bk-err" class="form-error" hidden></p>
-                    <button type="submit" id="bk-submit-btn" class="btn btn--primary" ${privateBuses.length ? '' : 'disabled'}>Add to Passenger List</button>
-                  </form>
+                  ${
+                    isBookingBus
+                      ? `<form id="add-booking-form" class="card stack-md" novalidate>
+                          <div class="card__header" style="margin-bottom:0;">
+                            <h2 class="card__title">Add Booking Record</h2>
+                          </div>
+                          <p class="text-xs text-muted">
+                            Add a confirmed booking reference for your assigned private bus to verify passengers automatically when they submit requests.
+                          </p>
+                          <div class="form-field">
+                            <label for="bk-bus" class="form-label">Assigned Private Bus</label>
+                            <select id="bk-bus" name="busNumber" class="select" required>
+                              ${privateBuses
+                                .map(
+                                  (b) =>
+                                    `<option value="${escapeHtml(b.busNumber)}" selected>${escapeHtml(b.displayCode || b.busNumber)} — ${escapeHtml(b.origin)}</option>`
+                                )
+                                .join('')}
+                            </select>
+                          </div>
+                          <div class="form-field">
+                            <label for="bk-ref" class="form-label">Booking Reference ID</label>
+                            <input id="bk-ref" name="referenceId" class="input mono" required placeholder="e.g. BKG-8842-310" />
+                          </div>
+                          <div class="form-field">
+                            <label for="bk-name" class="form-label">Passenger Name</label>
+                            <input id="bk-name" name="passengerName" class="input" required placeholder="Passenger full name" />
+                          </div>
+                          <p id="bk-err" class="form-error" hidden></p>
+                          <button type="submit" id="bk-submit-btn" class="btn btn--primary" ${privateBuses.length ? '' : 'disabled'}>Add to Passenger List</button>
+                        </form>`
+                      : ''
+                  }
                 </div>`
               : `<section class="card stack-md">
                   <div class="card__header" style="margin-bottom:0;">
@@ -275,36 +260,6 @@ export function renderVerificationSection(root, session, navigate) {
         draw();
       });
     });
-
-    const ticketForm = root.querySelector('#issue-ticket-form');
-    if (ticketForm) {
-      ticketForm.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const errEl = root.querySelector('#tk-err');
-        const submitBtn = root.querySelector('#tk-submit-btn');
-        errEl.hidden = true;
-        setButtonLoading(submitBtn, true, 'Recording...');
-        try {
-          const res = await staffIssueGovtTicket({
-            busNumber: ticketForm.busNumber.value,
-            ticketId: ticketForm.ticketId.value,
-            passengerName: ticketForm.passengerName.value,
-          });
-          showToast({
-            title: 'Ticket synced to staff feed',
-            message: res.verifiedCount
-              ? `${res.ticketId} recorded and auto-verified ${res.verifiedCount} pending request(s).`
-              : `${res.ticketId} is now visible on the staff verification page.`,
-            type: 'success',
-          });
-          draw();
-        } catch (err) {
-          errEl.textContent = err.message;
-          errEl.hidden = false;
-          setButtonLoading(submitBtn, false);
-        }
-      });
-    }
 
     const bookingForm = root.querySelector('#add-booking-form');
     if (bookingForm) {

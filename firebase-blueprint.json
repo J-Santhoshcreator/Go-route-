@@ -76,6 +76,10 @@
         "busNumber": { "type": "string", "minLength": 2, "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "displayCode": { "type": "string", "minLength": 2, "maxLength": 40 },
         "type": { "type": "string", "enum": ["Government", "Private"] },
+        "bookingMode": { "type": "string", "enum": ["Booking", "Walk-In"] },
+        "serviceScope": { "type": "string", "enum": ["District", "Inter-District", "Inter-State"] },
+        "platformBay": { "type": "string", "maxLength": 40 },
+        "frequencyNote": { "type": "string", "maxLength": 80 },
         "origin": { "type": "string", "minLength": 1, "maxLength": 160 },
         "destination": { "type": "string", "minLength": 1, "maxLength": 160 },
         "departureTime": { "type": "string", "minLength": 1, "maxLength": 20 },
@@ -110,6 +114,8 @@
         "lastUpdated": { "type": "string", "minLength": 1, "maxLength": 64 },
         "nextStopDistanceKm": { "type": "number" },
         "nextStopEtaMin": { "type": "number" },
+        "occupancyStatus": { "type": "string", "enum": ["Available", "Few Seats", "Standing Only", "Full"] },
+        "occupancyUpdatedAt": { "type": "string", "maxLength": 64 },
         "updatedByUid": { "type": "string", "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -375,11 +381,47 @@
         "paidAt": { "type": "string", "maxLength": 64 },
         "seatAttributes": { "type": "object" },
         "status": { "type": "string", "enum": ["Confirmed", "Cancelled"] },
+        "cancelledAt": { "type": "string", "maxLength": 64 },
+        "cancelledBy": { "type": "string", "enum": ["passenger", "admin"] },
+        "cancellationReason": { "type": "string", "maxLength": 240 },
+        "refundPercent": { "type": "number" },
+        "refundAmount": { "type": "number" },
+        "cancellationFee": { "type": "number" },
+        "refundTier": { "type": "string", "maxLength": 120 },
+        "refundStatus": { "type": "string", "enum": ["Pending", "Refunded", "No Refund", "None"] },
         "bookedAt": { "type": "string", "minLength": 1, "maxLength": 64 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["bookingId", "busNumber", "busType", "travelDate", "departureTime", "boardingStop", "dropStop", "seatNumbers", "seatCount", "farePerSeat", "totalFare", "passengerName", "passengerPhone", "deviceId", "status", "bookedAt", "createdAt", "updatedAt"]
+    },
+    "RouteAudit": {
+      "title": "RouteAudit",
+      "description": "Admin-only AI route and distance validation result stored strictly away from passenger-readable route documents.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "routeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "routeName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "origin": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "destination": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "enteredDistanceKm": { "type": "number" },
+        "estimatedDistanceKm": { "type": "number" },
+        "differenceKm": { "type": "number" },
+        "verdict": { "type": "string", "enum": ["correct", "warning", "wrong"] },
+        "routeCorrect": { "type": "boolean" },
+        "distanceCorrect": { "type": "boolean" },
+        "confidence": { "type": "string", "enum": ["high", "medium", "low"] },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "issues": { "type": "array" },
+        "suggestedStopsOrder": { "type": "array" },
+        "model": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "checkedAt": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "checkedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "routeId", "routeName", "origin", "destination", "enteredDistanceKm", "verdict", "routeCorrect", "distanceCorrect", "confidence", "summary", "issues", "suggestedStopsOrder", "model", "checkedAt", "checkedByUid", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -462,6 +504,10 @@
     "/ticketBookings/{bookingId}": {
       "schema": { "$ref": "#/entities/TicketBooking" },
       "description": "Confirmed online passenger ticket bookings created atomically with seatLocks and ticketLookups."
+    },
+    "/routeAudits/{auditId}": {
+      "schema": { "$ref": "#/entities/RouteAudit" },
+      "description": "Admin-only AI verification results for entered routes and distances."
     }
   }
 }

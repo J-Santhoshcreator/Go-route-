@@ -5,15 +5,19 @@ import { getBusDetailsSync, updateExtraTimeStatus } from '../../core/api.js';
 import { icons } from '../../core/icons.js';
 import { getState } from '../../core/store.js';
 import { openModal, showConfirmModal, showToast } from '../../core/ui.js';
-import { escapeHtml, formatDateTime, statusBadgeClass } from '../../core/utils.js';
+import { escapeHtml, formatDateTime, normalizeBusNumber, statusBadgeClass } from '../../core/utils.js';
 import { renderStaffShell, wireLogout } from './shared.js';
 
 export function renderExtraTimeInbox(root, session, navigate) {
   let statusFilter = 'all';
+  const assignedBusNumber = normalizeBusNumber(session.assignedBusNumber);
   const draw = () => {
     const s = getState();
-    const list = s.extraTimeRequests.filter((r) =>
-      statusFilter === 'all' ? true : r.status.toLowerCase() === statusFilter
+    const list = s.extraTimeRequests.filter(
+      (r) =>
+        Boolean(assignedBusNumber) &&
+        normalizeBusNumber(r.busNumber) === assignedBusNumber &&
+        (statusFilter === 'all' ? true : r.status.toLowerCase() === statusFilter)
     );
 
     root.innerHTML = renderStaffShell(
@@ -22,8 +26,12 @@ export function renderExtraTimeInbox(root, session, navigate) {
       `
         <div class="s-page-head">
           <div>
-            <h1 class="s-page-title">Extra-Time Requests Inbox</h1>
-            <p class="s-page-sub">Review passenger assistance requests. Verification badges sync with live ticket-machine and booking records.</p>
+            <h1 class="s-page-title">Extra-Time Requests Inbox${assignedBusNumber ? ` · <span class="mono">${escapeHtml(assignedBusNumber)}</span>` : ''}</h1>
+            <p class="s-page-sub">${
+              assignedBusNumber
+                ? `Review passenger assistance requests for your assigned bus (${escapeHtml(assignedBusNumber)}) only.`
+                : 'No bus is assigned to your staff profile yet. Requests appear once an administrator assigns a bus.'
+            }</p>
           </div>
           <div class="segmented" role="tablist" aria-label="Filter requests by status">
             ${['all', 'pending', 'acknowledged', 'approved', 'declined']

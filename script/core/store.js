@@ -49,6 +49,7 @@ function sanitizeStateForLocalStorage(fullState) {
     drivers: [],
     conductors: [],
     emergencyReports: [],
+    routeAudits: [],
   };
 }
 

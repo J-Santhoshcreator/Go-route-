@@ -23,6 +23,7 @@ import {
   subscribeBusSeatLocks,
   unsubscribeBusSeatLocks,
 } from '../../core/realtime.js';
+import { isWalkInBus } from '../../core/transit.js';
 import { getState } from '../../core/store.js';
 import {
   hidePaymentBusLoader,
@@ -141,7 +142,9 @@ function getBusTimingInfo(bus) {
 export async function renderBookTicketPage(root, initialBusNumber = '', _navigate) {
   destroyMap();
 
-  let activeBuses = (getState().buses || []).filter((b) => b.active !== false);
+  let activeBuses = (getState().buses || []).filter(
+    (b) => b.active !== false && !isWalkInBus(b)
+  );
   if (!activeBuses.length) {
     root.innerHTML = renderPassengerLayout({
       activeTab: 'book',
@@ -150,7 +153,9 @@ export async function renderBookTicketPage(root, initialBusNumber = '', _navigat
     });
     try {
       await hydratePublicState();
-      activeBuses = (getState().buses || []).filter((b) => b.active !== false);
+      activeBuses = (getState().buses || []).filter(
+        (b) => b.active !== false && !isWalkInBus(b)
+      );
     } catch {
       // fall through to empty state
     }
@@ -765,6 +770,10 @@ export async function renderBookTicketPage(root, initialBusNumber = '', _navigat
                     <a href="#/bus/${encodeURIComponent(confirmedBooking.busNumber)}" class="btn btn--primary">
                       ${icons.mapPin(16)}
                       <span>Open Bus Overview &amp; Live Tracking</span>
+                    </a>
+                    <a href="#/my-tickets" class="btn btn--danger-outline">
+                      ${icons.xCircle(15)}
+                      <span>Manage / Cancel Ticket</span>
                     </a>
                     <button type="button" id="book-another-btn" class="btn btn--secondary">Book Another Ticket</button>
                   </div>

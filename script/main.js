@@ -24,10 +24,12 @@ import {
   renderBookTicketPage,
   renderBusHomePage,
   renderContactPage,
+  renderCorridorPage,
   renderEmergencyPage,
   renderExtraTimePage,
   renderFeedbackPage,
   renderLookupPage,
+  renderMyTicketsPage,
   renderNotFoundPage,
   renderPrivacyPage,
   renderRequestStatusPage,
@@ -238,6 +240,20 @@ function renderRoute({ preserveScroll = false } = {}) {
     syncTrackedRequestSubscriptions();
     const initialBus = segments[1] ? decodeURIComponent(segments[1]) : '';
     renderBookTicketPage(appRoot, initialBus, navigate);
+    return;
+  }
+
+  // Passenger My Tickets & Cancellation / Refund Calculator Page
+  if (segments[0] === 'my-tickets') {
+    syncTrackedRequestSubscriptions();
+    renderMyTicketsPage(appRoot, navigate);
+    return;
+  }
+
+  // Live Corridor Finder (Non-Booking / Walk-In & Booking District/State Buses)
+  if (segments[0] === 'corridor') {
+    syncTrackedRequestSubscriptions();
+    renderCorridorPage(appRoot, navigate);
     return;
   }
 

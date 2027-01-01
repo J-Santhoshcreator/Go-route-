@@ -65,6 +65,13 @@ import {
   todayISO,
 } from './utils.js';
 import { sendBookingCancellationEmail } from './email.js';
+import { calculateCancellationRefund } from './cancellation.js';
+import {
+  BOOKING_MODES,
+  OCCUPANCY_LEVELS,
+  SERVICE_SCOPES,
+  isWalkInBus,
+} from './transit.js';
 
 function normalizeEmail(email) {
   return String(email || '').trim().toLowerCase();
@@ -1387,6 +1394,7 @@ export async function hydrateAdminState() {
       emgSnap,
       locRecsSnap,
       tbSnap,
+      routeAuditsSnap,
     ] = await runWithOfflineRetry(() =>
       Promise.all([
         getDocs(collection(db, 'admins')),
@@ -1402,6 +1410,7 @@ export async function hydrateAdminState() {
         getDocs(query(collection(db, 'emergencyReports'), orderBy('submittedAt', 'desc'), limit(100))),
         getDocs(query(collection(db, 'locationRecords'), orderBy('recordedAt', 'desc'), limit(50))),
         getDocs(query(collection(db, 'ticketBookings'), orderBy('bookedAt', 'desc'), limit(100))),
+        getDocs(query(collection(db, 'routeAudits'), limit(100))),
       ])
     );
 
@@ -1426,6 +1435,7 @@ export async function hydrateAdminState() {
       draft.emergencyReports = emgSnap.docs.map(snapToObj);
       draft.locationRecords = locRecsSnap.docs.map(snapToObj);
       draft.ticketBookings = tbSnap.docs.map(snapToObj);
+      draft.routeAudits = routeAuditsSnap.docs.map(snapToObj);
       return draft;
     });
   } catch (error) {
@@ -1643,7 +1653,9 @@ export async function pushStaffLiveLocation(
     }
   }
 
+  const prevLoc = getBusDetailsSync(code)?.location || {};
   const clientLoc = {
+    ...prevLoc,
     busNumber: code,
     status: 'live',
     lat: Number(lat),
@@ -1660,6 +1672,64 @@ export async function pushStaffLiveLocation(
     return draft;
   });
   return clientLoc;
+}
+
+export async function pushStaffOccupancyStatus(busNumber, occupancyStatus) {
+  const code = normalizeBusNumber(busNumber);
+  if (!code) throw new Error('Select a bus to update crowd status.');
+  const allowed = OCCUPANCY_LEVELS.map((o) => o.id);
+  if (!allowed.includes(occupancyStatus)) {
+    throw new Error('Select a valid crowd / occupancy status.');
+  }
+  const nowIso = new Date().toISOString();
+  const prevLoc = getBusDetailsSync(code)?.location || {};
+
+  if (APP_CONFIG.MODE === 'firebase') {
+    if (!auth.currentUser?.uid) {
+      throw new Error('Please sign in to update live crowd status.');
+    }
+    const locRef = doc(db, 'locations', code);
+    try {
+      const snap = await getDoc(locRef);
+      if (snap.exists()) {
+        await updateDoc(locRef, {
+          occupancyStatus,
+          occupancyUpdatedAt: nowIso,
+          updatedByUid: auth.currentUser.uid,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(locRef, {
+          busNumber: code,
+          status: prevLoc.status || 'unavailable',
+          currentLabel: prevLoc.currentLabel || 'Awaiting live GPS signal',
+          lastUpdated: nowIso,
+          occupancyStatus,
+          occupancyUpdatedAt: nowIso,
+          updatedByUid: auth.currentUser.uid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `locations/${code}`);
+    }
+  }
+
+  const nextLoc = {
+    ...prevLoc,
+    busNumber: code,
+    occupancyStatus,
+    occupancyUpdatedAt: nowIso,
+  };
+  setState((draft) => {
+    const bus = draft.buses.find((b) => normalizeBusNumber(b.busNumber) === code);
+    if (bus) bus.location = nextLoc;
+    if (Array.isArray(draft.locations)) {
+      draft.locations = upsertByKey(draft.locations, nextLoc, 'busNumber');
+    }
+    return draft;
+  });
+  return nextLoc;
 }
 
 /* ---------- 6. Extra-Time Requests ---------- */
@@ -2273,11 +2343,36 @@ export async function adminSaveBus(busData, existingId = null) {
       ? String(busData.qrPhotoUrl || '').trim()
       : String(prevBus?.qrPhotoUrl || '').trim();
 
+  const resolvedBookingMode = BOOKING_MODES.includes(busData.bookingMode)
+    ? busData.bookingMode
+    : BOOKING_MODES.includes(prevBus?.bookingMode)
+      ? prevBus.bookingMode
+      : 'Booking';
+  const resolvedServiceScope = SERVICE_SCOPES.includes(busData.serviceScope)
+    ? busData.serviceScope
+    : SERVICE_SCOPES.includes(prevBus?.serviceScope)
+      ? prevBus.serviceScope
+      : 'Inter-District';
+  const resolvedPlatformBay = String(
+    busData.platformBay !== undefined ? busData.platformBay : prevBus?.platformBay || ''
+  )
+    .trim()
+    .slice(0, 40);
+  const resolvedFrequencyNote = String(
+    busData.frequencyNote !== undefined ? busData.frequencyNote : prevBus?.frequencyNote || ''
+  )
+    .trim()
+    .slice(0, 80);
+
   const busRecord = {
     id: prevBus?.id || generateId('BUS'),
     busNumber: targetBusDocId,
     displayCode: String(busData.displayCode || prevBus?.displayCode || num).trim(),
     type: busType,
+    bookingMode: resolvedBookingMode,
+    serviceScope: resolvedServiceScope,
+    platformBay: resolvedPlatformBay,
+    frequencyNote: resolvedFrequencyNote,
     origin: String(busData.origin || '').trim(),
     destination: String(busData.destination || '').trim(),
     departureTime: busData.departureTime || '08:00',
@@ -2852,6 +2947,269 @@ export async function adminSaveRoute(routeData, existingId = null) {
   }
 }
 
+export function getRouteAuditSync(routeId) {
+  if (!routeId) return null;
+  const list = getState().routeAudits || [];
+  return list.find((a) => a.routeId === routeId || a.id === routeId) || null;
+}
+
+export async function adminCheckRouteWithAi(routeInput, { routeId = null, saveToFirestore = true } = {}) {
+  if (!getAdminSession() || !auth.currentUser) {
+    throw new Error('Administrator authentication required.');
+  }
+
+  const origin = String(routeInput?.origin || '').trim().slice(0, 160);
+  const destination = String(routeInput?.destination || '').trim().slice(0, 160);
+  const routeName = String(routeInput?.name || routeInput?.routeName || `${origin} – ${destination}`)
+    .trim()
+    .slice(0, 160);
+  const distanceNum = Number(routeInput?.distanceKm);
+  const distanceKm =
+    Number.isFinite(distanceNum) && distanceNum >= 0
+      ? Math.min(20000, Math.round(distanceNum * 10) / 10)
+      : 0;
+
+  if (!origin || !destination) {
+    throw new Error('Enter both starting point and destination before running AI check.');
+  }
+
+  const stops = Array.isArray(routeInput?.stops)
+    ? routeInput.stops
+        .slice(0, 50)
+        .map((st) => ({
+          name: String(typeof st === 'string' ? st : st?.name || '').trim().slice(0, 160),
+          distanceKm:
+            st && typeof st === 'object' && st.distanceKm != null && st.distanceKm !== ''
+              ? Number(st.distanceKm)
+              : null,
+          eta: st && typeof st === 'object' && st.eta ? String(st.eta).trim().slice(0, 24) : null,
+        }))
+        .filter((st) => Boolean(st.name))
+    : [];
+
+  const res = await fetch('/api/ai/check-route', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      routeName,
+      origin,
+      destination,
+      distanceKm,
+      stops,
+    }),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || 'AI route checker is temporarily unavailable.');
+  }
+
+  const verdict = ['correct', 'warning', 'wrong'].includes(data.verdict) ? data.verdict : 'warning';
+  const confidence = ['high', 'medium', 'low'].includes(data.confidence) ? data.confidence : 'medium';
+  const estimatedDistanceKm =
+    data.estimatedDistanceKm != null && Number.isFinite(Number(data.estimatedDistanceKm))
+      ? Math.max(0, Math.min(20000, Math.round(Number(data.estimatedDistanceKm) * 10) / 10))
+      : null;
+  const differenceKm =
+    estimatedDistanceKm !== null
+      ? Math.max(-20000, Math.min(20000, Math.round((distanceKm - estimatedDistanceKm) * 10) / 10))
+      : null;
+  const issues = Array.isArray(data.issues)
+    ? data.issues.slice(0, 15).map((s) => String(s || '').trim().slice(0, 220)).filter(Boolean)
+    : [];
+  const suggestedStopsOrder = Array.isArray(data.suggestedStopsOrder)
+    ? data.suggestedStopsOrder.slice(0, 50).map((s) => String(s || '').trim().slice(0, 160)).filter(Boolean)
+    : [];
+  const auditId = routeId ? String(routeId).trim() : '';
+  const checkedAt = String(data.checkedAt || new Date().toISOString()).slice(0, 64);
+
+  const clientAudit = {
+    id: auditId || `TEMP-${Date.now()}`,
+    routeId: auditId || 'UNSAVED',
+    routeName,
+    origin,
+    destination,
+    enteredDistanceKm: distanceKm,
+    estimatedDistanceKm,
+    differenceKm,
+    verdict,
+    routeCorrect: Boolean(data.routeCorrect),
+    distanceCorrect: Boolean(data.distanceCorrect),
+    confidence,
+    summary: String(data.summary || 'AI route audit completed.').trim().slice(0, 600),
+    issues,
+    suggestedStopsOrder,
+    model: String(data.model || 'gemini-helium').slice(0, 64),
+    checkedAt,
+    checkedByUid: auth.currentUser.uid,
+  };
+
+  if (saveToFirestore && auditId && APP_CONFIG.MODE === 'firebase') {
+    const auditRef = doc(db, 'routeAudits', auditId);
+    try {
+      let createdAtVal = serverTimestamp();
+      const existingSnap = await getDoc(auditRef);
+      if (existingSnap.exists()) {
+        createdAtVal = existingSnap.data().createdAt || serverTimestamp();
+      }
+      const firestoreDoc = {
+        ...clientAudit,
+        createdAt: createdAtVal,
+        updatedAt: serverTimestamp(),
+      };
+      await setDoc(auditRef, firestoreDoc);
+      setState((draft) => {
+        const list = Array.isArray(draft.routeAudits) ? draft.routeAudits : [];
+        draft.routeAudits = [clientAudit, ...list.filter((a) => a.id !== auditId && a.routeId !== auditId)];
+        return draft;
+      });
+      await logActivityToFirestore(
+        `AI audited route ${routeName}: ${verdict.toUpperCase()} (${distanceKm} km entered vs ~${estimatedDistanceKm ?? '?'} km est.)`
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `routeAudits/${auditId}`);
+    }
+  }
+
+  return clientAudit;
+}
+
+export async function adminRearrangeRouteWithAi(routeInput) {
+  if (!getAdminSession() || !auth.currentUser) {
+    throw new Error('Administrator authentication required.');
+  }
+
+  const origin = String(routeInput?.origin || '').trim().slice(0, 160);
+  const destination = String(routeInput?.destination || '').trim().slice(0, 160);
+  const routeName = String(routeInput?.name || routeInput?.routeName || `${origin} – ${destination}`)
+    .trim()
+    .slice(0, 160);
+  const distanceNum = Number(routeInput?.distanceKm);
+  const distanceKm =
+    Number.isFinite(distanceNum) && distanceNum >= 0
+      ? Math.min(20000, Math.round(distanceNum * 10) / 10)
+      : 0;
+  const departureTime = String(routeInput?.departureTime || '08:00').trim().slice(0, 24);
+
+  if (!origin || !destination) {
+    throw new Error('Enter both starting point and destination before rearranging with AI.');
+  }
+
+  const rawStops = Array.isArray(routeInput?.stops) ? routeInput.stops.slice(0, 50) : [];
+  const stopsPayload = rawStops
+    .map((st) => ({
+      name: String(typeof st === 'string' ? st : st?.name || '').trim().slice(0, 160),
+      distanceKm:
+        st && typeof st === 'object' && st.distanceKm != null && st.distanceKm !== ''
+          ? Number(st.distanceKm)
+          : null,
+      eta: st && typeof st === 'object' && st.eta ? String(st.eta).trim().slice(0, 24) : '',
+    }))
+    .filter((st) => Boolean(st.name));
+
+  const res = await fetch('/api/ai/rearrange-route', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      routeName,
+      origin,
+      destination,
+      distanceKm,
+      departureTime,
+      stops: stopsPayload,
+    }),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || 'AI route arranger is temporarily unavailable.');
+  }
+
+  const returnedStops = Array.isArray(data.orderedStops) ? data.orderedStops : [];
+  const mappedStops = returnedStops.slice(0, 50).map((st, idx) => {
+    const orig =
+      Number.isInteger(st.originalIndex) && rawStops[st.originalIndex]
+        ? rawStops[st.originalIndex]
+        : null;
+    const isStart = idx === 0;
+    const isEnd = idx === returnedStops.length - 1 && returnedStops.length > 1;
+    const distNum = Number(st.distanceKm);
+    return {
+      ...(orig && typeof orig === 'object' ? orig : {}),
+      id: (orig && typeof orig === 'object' && orig.id) || `st-${Date.now()}-${idx}`,
+      name: String(st.name || (isStart ? origin : isEnd ? destination : `Stop ${idx}`)).trim().slice(0, 160),
+      distanceKm:
+        Number.isFinite(distNum) && distNum >= 0
+          ? Math.min(20000, Math.round(distNum * 10) / 10)
+          : isStart
+            ? 0
+            : null,
+      eta: String(st.eta || (orig && typeof orig === 'object' ? orig.eta : '') || 'TBD').trim().slice(0, 24) || 'TBD',
+      state: (orig && typeof orig === 'object' && orig.state) || (isStart ? 'current' : 'upcoming'),
+    };
+  });
+
+  const totalDistanceKm =
+    Number.isFinite(Number(data.totalDistanceKm)) && Number(data.totalDistanceKm) >= 0
+      ? Math.min(20000, Math.round(Number(data.totalDistanceKm) * 10) / 10)
+      : distanceKm;
+
+  return {
+    routeName: String(data.routeName || routeName).trim().slice(0, 160),
+    origin,
+    destination,
+    previousDistanceKm: distanceKm,
+    totalDistanceKm,
+    orderedStops: mappedStops,
+    changedOrder: Boolean(data.changedOrder),
+    changedDistance: Boolean(data.changedDistance),
+    confidence: ['high', 'medium', 'low'].includes(data.confidence) ? data.confidence : 'medium',
+    summary: String(data.summary || 'AI rearranged stops and updated distances.').trim().slice(0, 580),
+    model: String(data.model || 'gemini-helium').slice(0, 64),
+    rearrangedAt: String(data.rearrangedAt || new Date().toISOString()).slice(0, 64),
+  };
+}
+
+export async function adminApplyRearrangedRoute(route, rearranged) {
+  if (!route?.id) throw new Error('Route ID is required to apply rearrangement.');
+  if (!getAdminSession() || !auth.currentUser) {
+    throw new Error('Administrator authentication required.');
+  }
+
+  const routeRef = doc(db, 'routes', route.id);
+  const auditRef = doc(db, 'routeAudits', route.id);
+  const cleanStops = Array.isArray(rearranged?.orderedStops) ? rearranged.orderedStops.slice(0, 50) : [];
+  const nextDist = Math.max(0, Math.min(20000, Number(rearranged?.totalDistanceKm) || 0));
+
+  try {
+    const snap = await getDoc(routeRef);
+    if (!snap.exists()) throw new Error('Route not found.');
+    const createdAtVal = snap.data().createdAt || serverTimestamp();
+
+    const batch = writeBatch(db);
+    batch.set(routeRef, {
+      id: route.id,
+      name: String(route.name || `${rearranged.origin} – ${rearranged.destination}`).trim().slice(0, 160),
+      origin: String(route.origin || rearranged.origin).trim().slice(0, 160),
+      destination: String(route.destination || rearranged.destination).trim().slice(0, 160),
+      distanceKm: nextDist,
+      stops: cleanStops,
+      createdAt: createdAtVal,
+      updatedAt: serverTimestamp(),
+    });
+    // Remove stale previous audit so admin does not see an outdated warning after applying the AI fix
+    batch.delete(auditRef);
+    await batch.commit();
+
+    await logActivityToFirestore(
+      `AI rearranged route ${route.name}: ${cleanStops.length} stops, ${nextDist} km`
+    );
+    await hydrateAdminState();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `routes/${route.id}`);
+  }
+}
+
 export async function adminDeleteRoute(routeId) {
   const s = getState();
   const target = s.routes.find((r) => r.id === routeId);
@@ -2859,6 +3217,7 @@ export async function adminDeleteRoute(routeId) {
   try {
     const batch = writeBatch(db);
     batch.delete(doc(db, 'routes', routeId));
+    batch.delete(doc(db, 'routeAudits', routeId));
     s.buses.forEach((b) => {
       if (b.routeId === routeId) {
         batch.update(doc(db, 'buses', normalizeBusNumber(b.busNumber)), {
@@ -3250,6 +3609,11 @@ export async function bookTicketAtomic({
   if (!bus || bus.active === false) {
     throw new Error(`Bus ${code} is not currently active for online booking.`);
   }
+  if (isWalkInBus(bus)) {
+    throw new Error(
+      `Bus ${code} is a Walk-In (Non-Booking) service. Board directly and purchase your ticket from the conductor.`
+    );
+  }
 
   const cleanBoarding = String(boardingStop || bus.origin).trim();
   const cleanDrop = String(dropStop || bus.destination).trim();
@@ -3459,33 +3823,221 @@ export async function bookTicketAtomic({
   return clientBooking;
 }
 
-export async function adminCancelTicketBooking(bookingId) {
+export async function fetchPassengerBookingById(bookingId) {
+  const key = normalizeTicketKey(bookingId);
+  if (!key) throw new Error('Enter a valid Ticket / Booking ID.');
+
+  if (APP_CONFIG.MODE !== 'firebase') {
+    const local =
+      (getState().ticketBookings || []).find((b) => normalizeTicketKey(b.bookingId) === key) ||
+      getSavedBookings().find((b) => normalizeTicketKey(b.bookingId) === key);
+    if (!local) throw new Error(`No ticket booking found matching "${key}".`);
+    return local;
+  }
+
+  try {
+    const snap = await getDoc(doc(db, 'ticketBookings', key));
+    if (!snap.exists()) {
+      throw new Error(`No ticket booking found matching "${key}".`);
+    }
+    const booking = { bookingId: snap.id, ...snapToObj(snap) };
+    setState((draft) => {
+      draft.ticketBookings = upsertByKey(draft.ticketBookings || [], booking, 'bookingId');
+      return draft;
+    });
+    return booking;
+  } catch (error) {
+    if (error?.message?.includes('No ticket booking found')) throw error;
+    handleFirestoreError(error, OperationType.GET, `ticketBookings/${key}`);
+  }
+}
+
+export async function fetchMyGoogleBookings() {
+  if (APP_CONFIG.MODE !== 'firebase' || !auth.currentUser) {
+    return [];
+  }
+  const uid = auth.currentUser.uid;
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, 'ticketBookings'),
+        where('ownerUid', '==', uid),
+        limit(50)
+      )
+    );
+    const rows = snap.docs
+      .map((docSnap) => ({ bookingId: docSnap.id, ...snapToObj(docSnap) }))
+      .sort((a, b) => String(b.bookedAt || '').localeCompare(String(a.bookedAt || '')));
+    return rows;
+  } catch {
+    return [];
+  }
+}
+
+export async function passengerCancelTicketBooking(bookingId, options = {}) {
+  const key = normalizeTicketKey(bookingId);
+  if (!key) throw new Error('Invalid booking ID.');
+
+  const reason = String(options.reason || '').trim().slice(0, 240);
+  const nowIso = new Date().toISOString();
+
+  let target =
+    (getState().ticketBookings || []).find((b) => normalizeTicketKey(b.bookingId) === key) ||
+    getSavedBookings().find((b) => normalizeTicketKey(b.bookingId) === key) ||
+    null;
+
+  if (APP_CONFIG.MODE === 'firebase') {
+    const snap = await getDoc(doc(db, 'ticketBookings', key));
+    if (!snap.exists()) {
+      throw new Error(`Booking "${key}" was not found.`);
+    }
+    target = { bookingId: snap.id, ...snapToObj(snap) };
+  }
+
+  if (!target) throw new Error('Booking record not found.');
+  if ((target.status || 'Confirmed') === 'Cancelled') {
+    throw new Error('This ticket is already cancelled.');
+  }
+
+  const calc = calculateCancellationRefund(target);
+  const code = normalizeBusNumber(target.busNumber);
+  const dateStr = target.travelDate;
+  const seats = Array.isArray(target.seatNumbers) ? target.seatNumbers : [];
+
+  const updateFields = {
+    status: 'Cancelled',
+    cancelledAt: nowIso,
+    cancelledBy: 'passenger',
+    cancellationReason: reason || 'Cancelled by passenger',
+    refundPercent: calc.refundPercent,
+    refundAmount: calc.refundAmount,
+    cancellationFee: calc.cancellationFee,
+    refundTier: calc.tierLabel,
+    refundStatus: calc.refundStatus,
+  };
+
+  if (APP_CONFIG.MODE === 'firebase') {
+    if (!auth.currentUser) {
+      const err = new Error(
+        'Please sign in with the Google account used for this booking, or submit a cancellation request below.'
+      );
+      err.code = 'AUTH_REQUIRED';
+      throw err;
+    }
+    if (!target.ownerUid || target.ownerUid !== auth.currentUser.uid) {
+      const err = new Error(
+        'This booking is not linked to your signed-in Google account. Submit a cancellation request below for admin processing.'
+      );
+      err.code = 'OWNER_MISMATCH';
+      throw err;
+    }
+
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'ticketBookings', key), {
+        ...updateFields,
+        updatedAt: serverTimestamp(),
+      });
+      seats.forEach((seat) => {
+        batch.delete(doc(db, 'seatLocks', `${code}_${dateStr}_${seat}`));
+      });
+      const lookupSnap = await getDoc(doc(db, 'ticketLookups', key));
+      if (lookupSnap.exists()) {
+        batch.update(doc(db, 'ticketLookups', key), {
+          active: false,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `ticketBookings/${key}`);
+    }
+  }
+
+  const updatedBooking = {
+    ...target,
+    ...updateFields,
+    updatedAt: nowIso,
+  };
+
+  setState((draft) => {
+    draft.ticketBookings = upsertByKey(draft.ticketBookings || [], updatedBooking, 'bookingId');
+    draft.seatLocks = (draft.seatLocks || []).filter(
+      (l) => !(normalizeBusNumber(l.busNumber) === code && l.travelDate === dateStr && seats.includes(l.seatNumber))
+    );
+    return draft;
+  });
+  addSavedBooking(updatedBooking);
+
+  if (updatedBooking.passengerEmail) {
+    sendBookingCancellationEmail({
+      bookingId: key,
+      passengerName: updatedBooking.passengerName || '',
+      passengerEmail: updatedBooking.passengerEmail,
+      busNumber: updatedBooking.busNumber || code,
+      travelDate: updatedBooking.travelDate || dateStr,
+      boardingStop: updatedBooking.boardingStop || '',
+      dropStop: updatedBooking.dropStop || '',
+      seatNumbers: seats,
+      totalFare: updatedBooking.totalFare || 0,
+      refundAmount: calc.refundAmount,
+      refundPercent: calc.refundPercent,
+      cancellationFee: calc.cancellationFee,
+      refundTier: calc.tierLabel,
+      cancelledBy: 'passenger',
+      paymentId: updatedBooking.paymentId || '',
+      refundStatus: calc.refundStatus,
+      reason: 'cancelled',
+    }).catch(() => {});
+  }
+
+  return { booking: updatedBooking, refund: calc };
+}
+
+export async function adminCancelTicketBooking(bookingId, options = {}) {
   if (!getAdminSession()) throw new Error('Administrator authentication required.');
   const s = getState();
   const target = (s.ticketBookings || []).find((b) => b.bookingId === bookingId);
   if (!target) throw new Error('Booking record not found.');
+  if ((target.status || 'Confirmed') === 'Cancelled') {
+    throw new Error('This booking is already cancelled.');
+  }
+
+  const fullRefundOverride = Boolean(options.fullRefundOverride);
+  const markRefunded = Boolean(options.markRefunded);
+  const reason = String(options.reason || '').trim().slice(0, 240);
+  const calc = calculateCancellationRefund(target, { forceFullRefund: fullRefundOverride });
+  const nowIso = new Date().toISOString();
+
+  const resolvedRefundStatus =
+    calc.refundAmount <= 0
+      ? calc.totalFare > 0
+        ? 'No Refund'
+        : 'None'
+      : markRefunded
+        ? 'Refunded'
+        : 'Pending';
 
   const code = normalizeBusNumber(target.busNumber);
   const dateStr = target.travelDate;
   const seats = Array.isArray(target.seatNumbers) ? target.seatNumbers : [];
 
   try {
-    if (target.paymentProvider && target.paymentId && target.paymentStatus === 'Paid') {
-      await fetch('/api/payments/refund', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          paymentProvider: target.paymentProvider,
-          paymentId: target.paymentId,
-        }),
-      }).catch(() => null);
-    }
     const batch = writeBatch(db);
     const updateData = {
       status: 'Cancelled',
+      cancelledAt: nowIso,
+      cancelledBy: 'admin',
+      cancellationReason:
+        reason || (fullRefundOverride ? 'Cancelled by administrator (100% override)' : 'Cancelled by administrator'),
+      refundPercent: calc.refundPercent,
+      refundAmount: calc.refundAmount,
+      cancellationFee: calc.cancellationFee,
+      refundTier: calc.tierLabel,
+      refundStatus: resolvedRefundStatus,
       updatedAt: serverTimestamp(),
     };
-    if (target.paymentStatus === 'Paid') {
+    if (resolvedRefundStatus === 'Refunded' && target.paymentStatus === 'Paid') {
       updateData.paymentStatus = 'Refunded';
     }
     batch.update(doc(db, 'ticketBookings', bookingId), updateData);
@@ -3500,6 +4052,20 @@ export async function adminCancelTicketBooking(bookingId) {
       });
     }
     await batch.commit();
+
+    const updatedBooking = {
+      ...target,
+      ...updateData,
+      updatedAt: nowIso,
+    };
+    setState((draft) => {
+      draft.ticketBookings = upsertByKey(draft.ticketBookings || [], updatedBooking, 'bookingId');
+      draft.seatLocks = (draft.seatLocks || []).filter(
+        (l) => !(normalizeBusNumber(l.busNumber) === code && l.travelDate === dateStr && seats.includes(l.seatNumber))
+      );
+      return draft;
+    });
+
     if (target.passengerEmail) {
       sendBookingCancellationEmail({
         bookingId,
@@ -3511,13 +4077,46 @@ export async function adminCancelTicketBooking(bookingId) {
         dropStop: target.dropStop || '',
         seatNumbers: seats,
         totalFare: target.totalFare || 0,
+        refundAmount: calc.refundAmount,
+        refundPercent: calc.refundPercent,
+        cancellationFee: calc.cancellationFee,
+        refundTier: calc.tierLabel,
+        cancelledBy: 'admin',
         paymentId: target.paymentId || '',
-        refundStatus: target.paymentStatus === 'Paid' ? 'Refunded' : 'None',
+        refundStatus: resolvedRefundStatus,
         reason: 'cancelled',
       }).catch(() => {});
     }
     await logActivityToFirestore(
-      `Cancelled booking ${bookingId} on ${code} (released seat${seats.length === 1 ? '' : 's'} ${seats.join(', ')})`
+      `Cancelled booking ${bookingId} on ${code} (released seat${seats.length === 1 ? '' : 's'} ${seats.join(', ')}; refund ₹${calc.refundAmount} [${calc.refundPercent}%], status: ${resolvedRefundStatus})`
+    );
+    await hydrateAdminState();
+    return { booking: updatedBooking, refund: { ...calc, refundStatus: resolvedRefundStatus } };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `ticketBookings/${bookingId}`);
+  }
+}
+
+export async function adminMarkBookingRefunded(bookingId) {
+  if (!getAdminSession()) throw new Error('Administrator authentication required.');
+  const s = getState();
+  const target = (s.ticketBookings || []).find((b) => b.bookingId === bookingId);
+  if (!target) throw new Error('Booking record not found.');
+  if ((target.status || 'Confirmed') !== 'Cancelled') {
+    throw new Error('Only cancelled bookings can be marked as refunded.');
+  }
+
+  try {
+    const updateData = {
+      refundStatus: 'Refunded',
+      updatedAt: serverTimestamp(),
+    };
+    if (target.paymentStatus === 'Paid') {
+      updateData.paymentStatus = 'Refunded';
+    }
+    await updateDoc(doc(db, 'ticketBookings', bookingId), updateData);
+    await logActivityToFirestore(
+      `Marked refund completed for ${bookingId} (₹${target.refundAmount ?? 0})`
     );
     await hydrateAdminState();
   } catch (error) {

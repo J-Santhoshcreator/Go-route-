@@ -5,20 +5,29 @@ import { updateEmergencyStatus } from '../../core/api.js';
 import { icons } from '../../core/icons.js';
 import { getState } from '../../core/store.js';
 import { openModal, showConfirmModal, showToast } from '../../core/ui.js';
-import { escapeHtml, formatDateTime, statusBadgeClass } from '../../core/utils.js';
+import { escapeHtml, formatDateTime, normalizeBusNumber, statusBadgeClass } from '../../core/utils.js';
 import { renderStaffShell, wireLogout } from './shared.js';
 
 export function renderEmergencyInbox(root, session, navigate) {
+  const assignedBusNumber = normalizeBusNumber(session.assignedBusNumber);
   const draw = () => {
-    const reports = getState().emergencyReports;
+    const reports = getState().emergencyReports.filter(
+      (r) =>
+        Boolean(assignedBusNumber) &&
+        normalizeBusNumber(r.busNumber) === assignedBusNumber
+    );
     root.innerHTML = renderStaffShell(
       'emergencies',
       session,
       `
         <div class="s-page-head">
           <div>
-            <h1 class="s-page-title">Emergency Reports Inbox</h1>
-            <p class="s-page-sub">Acknowledge urgent passenger reports and mark handled once resolved by crew.</p>
+            <h1 class="s-page-title">Emergency Reports Inbox${assignedBusNumber ? ` · <span class="mono">${escapeHtml(assignedBusNumber)}</span>` : ''}</h1>
+            <p class="s-page-sub">${
+              assignedBusNumber
+                ? `Acknowledge urgent passenger reports for your assigned bus (${escapeHtml(assignedBusNumber)}) only.`
+                : 'No bus is assigned to your staff profile yet. Reports appear once an administrator assigns a bus.'
+            }</p>
           </div>
         </div>
 

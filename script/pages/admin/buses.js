@@ -1,12 +1,30 @@
 /**
  * Admin Bus Management Page (Full CRUD, Private + Govt crew)
  */
-import { adminDeleteBus, adminSaveBus, adminToggleBusActive } from '../../core/api.js';
+import {
+  adminCheckRouteWithAi,
+  adminDeleteBus,
+  adminRearrangeRouteWithAi,
+  adminSaveBus,
+  adminSaveRoute,
+  adminToggleBusActive,
+  getRouteAuditSync,
+} from '../../core/api.js';
 import { icons } from '../../core/icons.js';
 import { getState } from '../../core/store.js';
-import { openModal, showConfirmModal, showToast } from '../../core/ui.js';
+import { openModal, setButtonLoading, showConfirmModal, showToast } from '../../core/ui.js';
 import { escapeHtml } from '../../core/utils.js';
+import { getBusBookingMode, getBusServiceScope } from '../../core/transit.js';
 import { openQrPreviewModal } from './qr-codes.js';
+import {
+  buildRouteStopsFromIntermediate,
+  mountIntermediateStopsEditor,
+  openStopsModal,
+  renderAiAuditBadge,
+  renderAiAuditCard,
+  renderAiRearrangeCard,
+  splitRouteStops,
+} from './routes.js';
 import { renderAdminShell, wireShellControls } from './shared.js';
 
 export function openBusFormModal(bus, refreshFn) {
@@ -14,6 +32,11 @@ export function openBusFormModal(bus, refreshFn) {
   const isEdit = Boolean(bus);
   const dp = bus?.destinationProgress || {};
   const isPrivateInit = bus?.type === 'Private';
+  const initialRoute = bus?.routeId ? s.routes.find((r) => r.id === bus.routeId) || null : null;
+  let splitInit = splitRouteStops(initialRoute);
+  let workingMiddleStops = splitInit.middleStops;
+  let aiRouteDistanceKm = initialRoute ? Number(initialRoute.distanceKm) || 0 : null;
+  let stopsDirty = false;
 
   openModal({
     title: isEdit ? `Edit Bus · ${bus.busNumber}` : 'Add New Bus',
@@ -77,6 +100,32 @@ export function openBusFormModal(bus, refreshFn) {
             <option value="false" ${bus?.active === false ? 'selected' : ''}>Inactive</option>
           </select>
         </div>
+        <div class="form-field">
+          <label class="form-label" for="bf-mode">Ticketing / Booking Mode</label>
+          <select id="bf-mode" name="bookingMode" class="select">
+            <option value="Booking" ${getBusBookingMode(bus) === 'Booking' ? 'selected' : ''}>Booking / Reservation</option>
+            <option value="Walk-In" ${getBusBookingMode(bus) === 'Walk-In' ? 'selected' : ''}>Walk-In / Non-Booking (Paper Ticket)</option>
+          </select>
+        </div>
+        <div class="form-field">
+          <label class="form-label" for="bf-scope">Service Scope</label>
+          <select id="bf-scope" name="serviceScope" class="select">
+            ${['District', 'Inter-District', 'Inter-State']
+              .map(
+                (sc) =>
+                  `<option value="${sc}" ${getBusServiceScope(bus) === sc ? 'selected' : ''}>${sc}</option>`
+              )
+              .join('')}
+          </select>
+        </div>
+        <div class="form-field">
+          <label class="form-label" for="bf-platform">Platform / Bay (Optional)</label>
+          <input id="bf-platform" name="platformBay" class="input" maxlength="40" value="${escapeHtml(bus?.platformBay || '')}" placeholder="e.g. Platform 4" />
+        </div>
+        <div class="form-field">
+          <label class="form-label" for="bf-freq">Frequency / Schedule Note (Optional)</label>
+          <input id="bf-freq" name="frequencyNote" class="input" maxlength="80" value="${escapeHtml(bus?.frequencyNote || '')}" placeholder="e.g. Every 30 min · 05:30–22:00" />
+        </div>
 
         <div id="bf-private-break-fields" class="form-field form-field--full card card--compact stack-sm" ${isPrivateInit ? '' : 'hidden'}>
           <div>
@@ -107,14 +156,215 @@ export function openBusFormModal(bus, refreshFn) {
           </div>
         </div>
 
+        <div class="form-field form-field--full card card--compact stack-sm">
+          <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+            <div>
+              <strong class="text-sm">Stops Between Start &amp; Destination</strong>
+              <p id="bf-stops-hint" class="text-xs text-muted mt-1">
+                Add ordered stops between Starting Point and Destination. If no route is assigned, a route is created automatically when you add stops.
+              </p>
+            </div>
+            <div class="row-wrap">
+              <button type="button" id="bf-ai-rearrange-btn" class="btn btn--secondary btn--sm">
+                ${icons.sparkles(14)}
+                <span>AI Rearrange &amp; Distance</span>
+              </button>
+              <button type="button" id="bf-ai-check-btn" class="btn btn--secondary btn--sm">
+                ${icons.shield(14)}
+                <span>AI Check</span>
+              </button>
+            </div>
+          </div>
+          <div id="bf-mid-stops-editor" class="stack-sm"></div>
+          <div id="bf-ai-audit-host">${bus?.routeId ? renderAiAuditCard(getRouteAuditSync(bus.routeId)) : ''}</div>
+        </div>
+
         <p id="bf-err" class="form-error form-field--full" hidden></p>
       </form>
     `,
     onMount: (backdrop) => {
       const typeSel = backdrop.querySelector('#bf-type');
       const breakBox = backdrop.querySelector('#bf-private-break-fields');
+      const routeSel = backdrop.querySelector('#bf-route');
+      const originInp = backdrop.querySelector('#bf-origin');
+      const destInp = backdrop.querySelector('#bf-dest');
+      const stopsHint = backdrop.querySelector('#bf-stops-hint');
+      const editorHost = backdrop.querySelector('#bf-mid-stops-editor');
+      const aiHost = backdrop.querySelector('#bf-ai-audit-host');
+      const aiBtn = backdrop.querySelector('#bf-ai-check-btn');
+      const rearrangeBtn = backdrop.querySelector('#bf-ai-rearrange-btn');
+
+      const updateHint = () => {
+        if (!stopsHint) return;
+        const rId = routeSel?.value || '';
+        if (!rId) {
+          stopsHint.textContent =
+            'Add ordered stops between Starting Point and Destination. If no route is assigned, a route is created automatically when you save stops.';
+          return;
+        }
+        const latestState = getState();
+        const sharedCount = latestState.buses.filter(
+          (b) => b.routeId === rId && b.id !== bus?.id
+        ).length;
+        stopsHint.textContent =
+          sharedCount > 0
+            ? `Linked to selected route (also used by ${sharedCount} other bus${sharedCount === 1 ? '' : 'es'}). Saving edits updates that route.`
+            : 'Linked to the selected route. Saving edits updates the stops between Start and Destination.';
+      };
+
+      const editor = mountIntermediateStopsEditor({
+        container: editorHost,
+        getStops: () => workingMiddleStops,
+        setStops: (next) => {
+          workingMiddleStops = next;
+        },
+        getOrigin: () => originInp?.value,
+        getDestination: () => destInp?.value,
+        onChange: () => {
+          stopsDirty = true;
+        },
+      });
+
+      updateHint();
+
       typeSel?.addEventListener('change', () => {
         if (breakBox) breakBox.hidden = typeSel.value !== 'Private';
+      });
+      originInp?.addEventListener('input', () => editor.rerender());
+      destInp?.addEventListener('input', () => editor.rerender());
+      routeSel?.addEventListener('change', () => {
+        const picked = routeSel.value
+          ? getState().routes.find((r) => r.id === routeSel.value) || null
+          : null;
+        splitInit = splitRouteStops(picked);
+        workingMiddleStops = splitInit.middleStops;
+        aiRouteDistanceKm = picked ? Number(picked.distanceKm) || 0 : null;
+        stopsDirty = false;
+        updateHint();
+        editor.rerender();
+        if (aiHost) {
+          aiHost.innerHTML = picked ? renderAiAuditCard(getRouteAuditSync(picked.id)) : '';
+        }
+      });
+
+      rearrangeBtn?.addEventListener('click', async () => {
+        const originVal = String(originInp?.value || '').trim();
+        const destVal = String(destInp?.value || '').trim();
+        if (!originVal || !destVal) {
+          showToast({ title: 'Missing fields', message: 'Enter starting point and destination first.', type: 'warning' });
+          return;
+        }
+        const linkedRoute = routeSel?.value
+          ? getState().routes.find((r) => r.id === routeSel.value) || null
+          : null;
+        const privDistInp = backdrop.querySelector('#bf-total-dist');
+        const totalDist =
+          typeSel?.value === 'Private'
+            ? Number(privDistInp?.value) || aiRouteDistanceKm || linkedRoute?.distanceKm || 120
+            : aiRouteDistanceKm ?? linkedRoute?.distanceKm ?? 0;
+        const pendingName = String(backdrop.querySelector('#mid-new-name')?.value || '').trim();
+        const draftMiddle = [...workingMiddleStops];
+        if (pendingName) {
+          const rawDist = backdrop.querySelector('#mid-new-dist')?.value;
+          draftMiddle.push({
+            id: `st-${Date.now()}-pending`,
+            name: pendingName.slice(0, 160),
+            distanceKm:
+              rawDist !== '' && Number.isFinite(Number(rawDist)) && Number(rawDist) >= 0
+                ? Number(rawDist)
+                : null,
+            eta: String(backdrop.querySelector('#mid-new-eta')?.value || '').trim() || 'TBD',
+            state: 'upcoming',
+          });
+        }
+        const stops = buildRouteStopsFromIntermediate({
+          origin: originVal,
+          destination: destVal,
+          totalDistanceKm: totalDist,
+          startStop: splitInit.startStop,
+          middleStops: draftMiddle,
+          endStop: splitInit.endStop,
+        });
+        setButtonLoading(rearrangeBtn, true, 'Rearranging...');
+        try {
+          const result = await adminRearrangeRouteWithAi({
+            name: linkedRoute?.name || `${originVal} – ${destVal}`,
+            origin: originVal,
+            destination: destVal,
+            distanceKm: totalDist,
+            departureTime: backdrop.querySelector('#bf-dep')?.value || '08:00',
+            stops,
+          });
+          splitInit = splitRouteStops({ stops: result.orderedStops });
+          workingMiddleStops = splitInit.middleStops;
+          aiRouteDistanceKm = result.totalDistanceKm;
+          stopsDirty = true;
+          if (typeSel?.value === 'Private' && privDistInp) {
+            privDistInp.value = String(result.totalDistanceKm);
+          }
+          editor.rerender();
+          if (aiHost) aiHost.innerHTML = renderAiRearrangeCard(result);
+          showToast({
+            title: 'Route rearranged with AI',
+            message: `${result.orderedStops.length} stops ordered · ${result.totalDistanceKm} km total.`,
+            type: 'success',
+          });
+        } catch (err) {
+          showToast({ title: 'AI rearrange failed', message: err.message, type: 'danger' });
+        } finally {
+          rearrangeBtn.disabled = false;
+          rearrangeBtn.classList.remove('is-loading');
+          rearrangeBtn.innerHTML = `${icons.sparkles(14)}<span>AI Rearrange &amp; Distance</span>`;
+        }
+      });
+
+      aiBtn?.addEventListener('click', async () => {
+        const originVal = String(originInp?.value || '').trim();
+        const destVal = String(destInp?.value || '').trim();
+        if (!originVal || !destVal) {
+          showToast({ title: 'Missing fields', message: 'Enter starting point and destination first.', type: 'warning' });
+          return;
+        }
+        const linkedRoute = routeSel?.value
+          ? getState().routes.find((r) => r.id === routeSel.value) || null
+          : null;
+        const totalDist =
+          typeSel?.value === 'Private'
+            ? Number(backdrop.querySelector('#bf-total-dist')?.value) || aiRouteDistanceKm || linkedRoute?.distanceKm || 120
+            : aiRouteDistanceKm ?? linkedRoute?.distanceKm ?? 0;
+        const stops = buildRouteStopsFromIntermediate({
+          origin: originVal,
+          destination: destVal,
+          totalDistanceKm: totalDist,
+          startStop: splitInit.startStop,
+          middleStops: workingMiddleStops,
+          endStop: splitInit.endStop,
+        });
+        setButtonLoading(aiBtn, true, 'Checking...');
+        try {
+          const audit = await adminCheckRouteWithAi(
+            {
+              name: linkedRoute?.name || `${originVal} – ${destVal}`,
+              origin: originVal,
+              destination: destVal,
+              distanceKm: totalDist,
+              stops,
+            },
+            { routeId: linkedRoute?.id || null, saveToFirestore: Boolean(linkedRoute?.id) }
+          );
+          if (aiHost) aiHost.innerHTML = renderAiAuditCard(audit);
+          showToast({
+            title: `AI Audit: ${audit.verdict.toUpperCase()}`,
+            message: audit.summary,
+            type: audit.verdict === 'correct' ? 'success' : audit.verdict === 'wrong' ? 'danger' : 'warning',
+          });
+        } catch (err) {
+          showToast({ title: 'AI check failed', message: err.message, type: 'danger' });
+        } finally {
+          aiBtn.disabled = false;
+          aiBtn.classList.remove('is-loading');
+          aiBtn.innerHTML = `${icons.shield(14)}<span>AI Check</span>`;
+        }
       });
     },
     footerButtons: [
@@ -127,22 +377,122 @@ export function openBusFormModal(bus, refreshFn) {
           const err = backdrop.querySelector('#bf-err');
           err.hidden = true;
           try {
-            if (!form.busNumber.value.trim() || !form.origin.value.trim() || !form.destination.value.trim()) {
+            const originVal = form.origin.value.trim();
+            const destVal = form.destination.value.trim();
+            const busNumVal = form.busNumber.value.trim();
+            if (!busNumVal || !originVal || !destVal) {
               throw new Error('Bus number, starting point, and destination are required.');
             }
+            const curState = getState();
+            const normBus = busNumVal.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+            const conflictBus = curState.buses.find(
+              (b) => String(b.busNumber || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase() === normBus && b.id !== bus?.id
+            );
+            if (conflictBus) {
+              throw new Error(`Bus number ${normBus} already exists.`);
+            }
+            if (form.driverId.value) {
+              const otherDriverBus = curState.buses.find(
+                (b) => b.driverId === form.driverId.value && b.id !== bus?.id
+              );
+              if (otherDriverBus) {
+                throw new Error(`Driver ${form.driverId.value} is already assigned to bus ${otherDriverBus.busNumber}.`);
+              }
+            }
+            if (form.conductorId.value) {
+              const otherCondBus = curState.buses.find(
+                (b) => b.conductorId === form.conductorId.value && b.id !== bus?.id
+              );
+              if (otherCondBus) {
+                throw new Error(`Conductor ${form.conductorId.value} is already assigned to bus ${otherCondBus.busNumber}.`);
+              }
+            }
             const isPrivate = form.type.value === 'Private';
+            const pendingName = String(backdrop.querySelector('#mid-new-name')?.value || '').trim();
+            const finalMiddle = [...workingMiddleStops];
+            if (pendingName) {
+              const rawDist = backdrop.querySelector('#mid-new-dist')?.value;
+              finalMiddle.push({
+                id: `st-${Date.now()}-pending`,
+                name: pendingName.slice(0, 160),
+                distanceKm:
+                  rawDist !== '' && Number.isFinite(Number(rawDist)) && Number(rawDist) >= 0
+                    ? Number(rawDist)
+                    : null,
+                eta: String(backdrop.querySelector('#mid-new-eta')?.value || '').trim() || 'TBD',
+                state: 'upcoming',
+              });
+              stopsDirty = true;
+            }
+
+            let resolvedRouteId = form.routeId.value || '';
+            const selectedRoute = resolvedRouteId
+              ? getState().routes.find((r) => r.id === resolvedRouteId) || null
+              : null;
+
+            if (stopsDirty) {
+              const validMiddle = finalMiddle.filter((st) => String(st?.name || '').trim().length > 0);
+              const totalDist =
+                aiRouteDistanceKm != null
+                  ? aiRouteDistanceKm
+                  : isPrivate
+                    ? Number(form.totalDistanceKm.value) || selectedRoute?.distanceKm || 120
+                    : selectedRoute?.distanceKm || 0;
+              if (selectedRoute) {
+                const stops = buildRouteStopsFromIntermediate({
+                  origin: selectedRoute.origin || originVal,
+                  destination: selectedRoute.destination || destVal,
+                  totalDistanceKm: totalDist,
+                  startStop: splitInit.startStop,
+                  middleStops: validMiddle,
+                  endStop: splitInit.endStop,
+                });
+                await adminSaveRoute(
+                  {
+                    name: selectedRoute.name,
+                    origin: selectedRoute.origin || originVal,
+                    destination: selectedRoute.destination || destVal,
+                    distanceKm: aiRouteDistanceKm != null ? aiRouteDistanceKm : Number(selectedRoute.distanceKm) || totalDist,
+                    stops,
+                  },
+                  selectedRoute.id
+                );
+              } else if (validMiddle.length > 0) {
+                const stops = buildRouteStopsFromIntermediate({
+                  origin: originVal,
+                  destination: destVal,
+                  totalDistanceKm: totalDist,
+                  startStop: null,
+                  middleStops: validMiddle,
+                  endStop: null,
+                });
+                const createdRoute = await adminSaveRoute({
+                  name: `${originVal} – ${destVal}`.slice(0, 160),
+                  origin: originVal,
+                  destination: destVal,
+                  distanceKm: totalDist,
+                  stops,
+                });
+                resolvedRouteId = createdRoute.id;
+              }
+            }
+
             await adminSaveBus(
               {
                 busNumber: form.busNumber.value,
                 type: form.type.value,
-                origin: form.origin.value,
-                destination: form.destination.value,
+                origin: originVal,
+                destination: destVal,
                 departureTime: form.departureTime.value,
-                routeId: form.routeId.value,
+                routeId: resolvedRouteId,
                 driverId: form.driverId.value,
                 conductorId: form.conductorId.value,
                 tripStatus: form.tripStatus.value,
                 active: form.active.value === 'true',
+                bookingMode: form.bookingMode.value,
+                serviceScope: form.serviceScope.value,
+                platformBay: form.platformBay.value,
+                frequencyNote: form.frequencyNote.value,
                 ...(isPrivate
                   ? {
                       breakLocation: form.breakLocation.value,
@@ -179,13 +529,25 @@ export function openBusViewModal(bus) {
     bodyHtml: `
       <div class="kv-list">
         <div><div class="kv-item__label">Operator Type</div><div class="kv-item__value">${escapeHtml(bus.type)}</div></div>
+        <div><div class="kv-item__label">Mode &amp; Scope</div><div class="kv-item__value">${escapeHtml(getBusBookingMode(bus))} · ${escapeHtml(getBusServiceScope(bus))}</div></div>
         <div><div class="kv-item__label">Status</div><div class="kv-item__value">${bus.active ? 'Active' : 'Inactive'} · ${escapeHtml(bus.tripStatus)}</div></div>
         <div><div class="kv-item__label">Origin</div><div class="kv-item__value">${escapeHtml(bus.origin)}</div></div>
         <div><div class="kv-item__label">Destination</div><div class="kv-item__value">${escapeHtml(bus.destination)}</div></div>
         <div><div class="kv-item__label">Route</div><div class="kv-item__value">${escapeHtml(route?.name || 'Not assigned')}</div></div>
-        <div><div class="kv-item__label">Departure</div><div class="kv-item__value tabular">${escapeHtml(bus.departureTime)}</div></div>
+        <div><div class="kv-item__label">Departure</div><div class="kv-item__value tabular">${escapeHtml(bus.departureTime)}${bus.platformBay ? ` · ${escapeHtml(bus.platformBay)}` : ''}</div></div>
+        ${bus.frequencyNote ? `<div><div class="kv-item__label">Schedule / Frequency</div><div class="kv-item__value">${escapeHtml(bus.frequencyNote)}</div></div>` : ''}
         <div><div class="kv-item__label">Driver</div><div class="kv-item__value">${escapeHtml(driver ? `${driver.fullName} (${driver.id})` : 'Unassigned')}</div></div>
         <div><div class="kv-item__label">Conductor</div><div class="kv-item__value">${escapeHtml(cond ? `${cond.fullName} (${cond.id})` : 'Unassigned')}</div></div>
+        ${
+          route?.stops?.length
+            ? `<div style="grid-column: 1 / -1;">
+                <div class="kv-item__label">Ordered Stops (${route.stops.length} total)</div>
+                <div class="stops-preview text-xs mt-1">
+                  ${route.stops.map((st, idx) => `<span>${escapeHtml(st.name)}</span>${idx < route.stops.length - 1 ? '<span class="stops-preview__sep">→</span>' : ''}`).join('')}
+                </div>
+              </div>`
+            : ''
+        }
         ${
           bus.type === 'Private' && dp
             ? `<div style="grid-column: 1 / -1;"><div class="kv-item__label">Break-Time Stop Only</div><div class="kv-item__value">${escapeHtml(dp.breakLocation || 'Scheduled')} · ${escapeHtml(dp.breakTime || '10:30')} (${escapeHtml(dp.breakDurationMin || 20)} min break)</div></div>`
@@ -200,18 +562,21 @@ export function openBusViewModal(bus) {
 export function renderBusesPage(root, navigate) {
   let query = '';
   let typeFilter = 'all';
+  let modeFilter = 'all';
 
   const draw = () => {
     const s = getState();
     const filtered = s.buses.filter((b) => {
       const matchType = typeFilter === 'all' ? true : b.type === typeFilter;
+      const matchMode = modeFilter === 'all' ? true : getBusBookingMode(b) === modeFilter;
       const q = query.trim().toLowerCase();
       const matchQ =
         !q ||
         b.busNumber.toLowerCase().includes(q) ||
         b.origin.toLowerCase().includes(q) ||
-        b.destination.toLowerCase().includes(q);
-      return matchType && matchQ;
+        b.destination.toLowerCase().includes(q) ||
+        getBusServiceScope(b).toLowerCase().includes(q);
+      return matchType && matchMode && matchQ;
     });
 
     const driverName = (id) => s.drivers.find((d) => d.id === id)?.fullName || 'Unassigned';
@@ -232,6 +597,16 @@ export function renderBusesPage(root, navigate) {
                   (t) =>
                     `<button type="button" class="segmented__btn ${typeFilter === t ? 'is-active' : ''}" data-bus-filter="${t}">
                       ${t === 'all' ? 'All Types' : t}
+                    </button>`
+                )
+                .join('')}
+            </div>
+            <div class="segmented">
+              ${['all', 'Booking', 'Walk-In']
+                .map(
+                  (m) =>
+                    `<button type="button" class="segmented__btn ${modeFilter === m ? 'is-active' : ''}" data-mode-filter="${m}">
+                      ${m === 'all' ? 'All Modes' : m}
                     </button>`
                 )
                 .join('')}
@@ -262,8 +637,30 @@ export function renderBusesPage(root, navigate) {
                         (b) => `
                         <tr>
                           <td class="mono font-semibold">${escapeHtml(b.displayCode || b.busNumber)}</td>
-                          <td><span class="badge ${b.type === 'Government' ? 'badge--govt' : 'badge--private'}">${escapeHtml(b.type)}</span></td>
-                          <td>${escapeHtml(b.origin)} → ${escapeHtml(b.destination)}</td>
+                          <td>
+                            <div class="stack-xs" style="gap:4px;">
+                              <span class="badge ${b.type === 'Government' ? 'badge--govt' : 'badge--private'}">${escapeHtml(b.type)}</span>
+                              <span class="badge ${getBusBookingMode(b) === 'Walk-In' ? 'badge--warning' : 'badge--neutral'}">${escapeHtml(getBusBookingMode(b))} · ${escapeHtml(getBusServiceScope(b))}</span>
+                            </div>
+                          </td>
+                          <td>
+                            <div class="row-wrap" style="gap:6px;">
+                              <span>${escapeHtml(b.origin)} → ${escapeHtml(b.destination)}</span>
+                              ${b.routeId ? renderAiAuditBadge(getRouteAuditSync(b.routeId)) : ''}
+                            </div>
+                            ${(() => {
+                              const r = s.routes.find((x) => x.id === b.routeId);
+                              const midCount = r?.stops?.length ? Math.max(0, r.stops.length - 2) : 0;
+                              const parts = [
+                                r ? `${midCount} intermediate stop${midCount === 1 ? '' : 's'}` : '',
+                                b.platformBay,
+                                b.frequencyNote,
+                              ].filter(Boolean);
+                              return parts.length
+                                ? `<div class="text-xs text-muted">${escapeHtml(parts.join(' · '))}</div>`
+                                : '';
+                            })()}
+                          </td>
                           <td class="tabular">${escapeHtml(b.departureTime)}</td>
                           <td>${escapeHtml(driverName(b.driverId))}</td>
                           <td>${escapeHtml(condName(b.conductorId))}</td>
@@ -271,6 +668,7 @@ export function renderBusesPage(root, navigate) {
                           <td>
                             <div class="table__actions">
                               <button type="button" class="btn btn--ghost btn--sm" data-view-bus="${escapeHtml(b.id)}" aria-label="View bus">${icons.eye(15)}</button>
+                              <button type="button" class="btn btn--ghost btn--sm" data-stops-bus="${escapeHtml(b.id)}" title="Add or manage stops" aria-label="Manage stops">${icons.mapPin(15)}</button>
                               <button type="button" class="btn btn--ghost btn--sm" data-edit-bus="${escapeHtml(b.id)}" aria-label="Edit bus">${icons.edit(15)}</button>
                               <button type="button" class="btn btn--ghost btn--sm" data-qr-bus="${escapeHtml(b.id)}" aria-label="View QR">${icons.qr(15)}</button>
                               <button type="button" class="btn btn--ghost btn--sm" data-toggle-bus="${escapeHtml(b.id)}">${b.active ? 'Deactivate' : 'Activate'}</button>
@@ -305,6 +703,13 @@ export function renderBusesPage(root, navigate) {
       });
     });
 
+    root.querySelectorAll('[data-mode-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        modeFilter = btn.dataset.modeFilter;
+        draw();
+      });
+    });
+
     root.querySelector('#add-bus-btn').addEventListener('click', () => openBusFormModal(null, draw));
     root.querySelectorAll('[data-edit-bus]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -316,6 +721,19 @@ export function renderBusesPage(root, navigate) {
       btn.addEventListener('click', () => {
         const bus = getState().buses.find((b) => b.id === btn.dataset.viewBus);
         if (bus) openBusViewModal(bus);
+      });
+    });
+    root.querySelectorAll('[data-stops-bus]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const latest = getState();
+        const bus = latest.buses.find((b) => b.id === btn.dataset.stopsBus);
+        if (!bus) return;
+        const linkedRoute = bus.routeId ? latest.routes.find((r) => r.id === bus.routeId) : null;
+        if (linkedRoute) {
+          openStopsModal(linkedRoute, draw);
+        } else {
+          openBusFormModal(bus, draw);
+        }
       });
     });
     root.querySelectorAll('[data-qr-bus]').forEach((btn) => {

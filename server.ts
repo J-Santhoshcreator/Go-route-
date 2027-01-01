@@ -1370,10 +1370,19 @@ async function bootstrap() {
       const passengerName = sanitizeHeaderLine(body.passengerName || 'Passenger', 120);
       const paymentId = sanitizeHeaderLine(body.paymentId, 128);
       const refundStatusRaw = String(body.refundStatus || 'Pending').trim();
-      const refundStatus = ['Refunded', 'Pending', 'None'].includes(refundStatusRaw) ? refundStatusRaw : 'Pending';
+      const refundStatus = ['Refunded', 'Pending', 'No Refund', 'None'].includes(refundStatusRaw) ? refundStatusRaw : 'Pending';
       const reasonRaw = String(body.reason || 'cancelled').trim();
       const isSeatConflict = reasonRaw === 'seat_conflict';
       const totalFare = Number(body.totalFare);
+      const refundAmountRaw = body.refundAmount !== undefined ? Number(body.refundAmount) : NaN;
+      const hasRefundAmount = Number.isFinite(refundAmountRaw) && refundAmountRaw >= 0;
+      const refundPercentRaw = body.refundPercent !== undefined ? Number(body.refundPercent) : NaN;
+      const hasRefundPercent = Number.isFinite(refundPercentRaw) && refundPercentRaw >= 0 && refundPercentRaw <= 100;
+      const cancellationFeeRaw = body.cancellationFee !== undefined ? Number(body.cancellationFee) : NaN;
+      const hasCancellationFee = Number.isFinite(cancellationFeeRaw) && cancellationFeeRaw >= 0;
+      const refundTier = sanitizeHeaderLine(body.refundTier, 120);
+      const cancelledByRaw = String(body.cancelledBy || '').trim().toLowerCase();
+      const cancelledByLabel = cancelledByRaw === 'passenger' ? 'Passenger' : cancelledByRaw === 'admin' ? 'Administrator' : '';
       const seatNumbers = Array.isArray(body.seatNumbers)
         ? body.seatNumbers
             .map((s) => String(s || '').trim().toUpperCase())
@@ -1404,10 +1413,14 @@ async function bootstrap() {
 
       const refundNote =
         refundStatus === 'Refunded'
-          ? 'Your payment refund has been initiated. It typically reflects within 5–7 business days.'
-          : refundStatus === 'Pending'
-            ? 'Please contact Go Route Support with your payment reference if you need help with your refund.'
-            : 'No payment charge applies to this cancelled reservation.';
+          ? 'Your eligible refund has been completed. It typically reflects in your account within 5–7 business days.'
+          : refundStatus === 'No Refund'
+            ? 'Based on the cancellation time policy, no refund applies to this cancelled booking.'
+            : refundStatus === 'Pending'
+              ? hasRefundAmount
+                ? `Your refund of ₹${Math.round(refundAmountRaw)} is queued for processing. It typically reflects within 5–7 business days.`
+                : 'Please contact Go Route Support with your payment reference if you need help with your refund.'
+              : 'No payment charge applies to this cancelled reservation.';
 
       const resend = new Resend(cfg.apiKey);
       const subject = sanitizeHeaderLine(
@@ -1440,11 +1453,31 @@ async function bootstrap() {
                 : ''
             }
             ${
+              cancelledByLabel
+                ? `<tr><td style="padding:8px 0;color:#5c6b7a;border-bottom:1px solid #edf2f7;">Cancelled By</td><td style="padding:8px 0;font-weight:600;text-align:right;border-bottom:1px solid #edf2f7;">${escapeEmailHtml(cancelledByLabel)}</td></tr>`
+                : ''
+            }
+            ${
               Number.isFinite(totalFare) && totalFare > 0
                 ? `<tr><td style="padding:8px 0;color:#5c6b7a;border-bottom:1px solid #edf2f7;">Fare Amount</td><td style="padding:8px 0;font-weight:700;text-align:right;border-bottom:1px solid #edf2f7;">₹${escapeEmailHtml(Math.round(totalFare))}</td></tr>`
                 : ''
             }
-            <tr><td style="padding:8px 0;color:#5c6b7a;${paymentId ? 'border-bottom:1px solid #edf2f7;' : ''}">Refund Status</td><td style="padding:8px 0;font-weight:700;text-align:right;color:${refundStatus === 'Refunded' ? '#0f766e' : '#9a3412'};${paymentId ? 'border-bottom:1px solid #edf2f7;' : ''}">${escapeEmailHtml(refundStatus)}</td></tr>
+            ${
+              hasCancellationFee
+                ? `<tr><td style="padding:8px 0;color:#5c6b7a;border-bottom:1px solid #edf2f7;">Cancellation Fee</td><td style="padding:8px 0;font-weight:600;text-align:right;border-bottom:1px solid #edf2f7;">−₹${escapeEmailHtml(Math.round(cancellationFeeRaw))}</td></tr>`
+                : ''
+            }
+            ${
+              hasRefundAmount
+                ? `<tr><td style="padding:8px 0;color:#5c6b7a;border-bottom:1px solid #edf2f7;">Money Returned</td><td style="padding:8px 0;font-weight:700;text-align:right;color:${refundAmountRaw > 0 ? '#0f766e' : '#b91c1c'};border-bottom:1px solid #edf2f7;">₹${escapeEmailHtml(Math.round(refundAmountRaw))}${hasRefundPercent ? ` (${Math.round(refundPercentRaw)}%)` : ''}</td></tr>`
+                : ''
+            }
+            ${
+              refundTier
+                ? `<tr><td style="padding:8px 0;color:#5c6b7a;border-bottom:1px solid #edf2f7;">Policy Applied</td><td style="padding:8px 0;font-weight:500;text-align:right;border-bottom:1px solid #edf2f7;">${escapeEmailHtml(refundTier)}</td></tr>`
+                : ''
+            }
+            <tr><td style="padding:8px 0;color:#5c6b7a;${paymentId ? 'border-bottom:1px solid #edf2f7;' : ''}">Refund Status</td><td style="padding:8px 0;font-weight:700;text-align:right;color:${refundStatus === 'Refunded' ? '#0f766e' : refundStatus === 'No Refund' ? '#b91c1c' : '#9a3412'};${paymentId ? 'border-bottom:1px solid #edf2f7;' : ''}">${escapeEmailHtml(refundStatus)}</td></tr>
             ${
               paymentId
                 ? `<tr><td style="padding:8px 0;color:#5c6b7a;">Payment Reference</td><td style="padding:8px 0;text-align:right;font-family:monospace;">${escapeEmailHtml(paymentId)}</td></tr>`
@@ -1466,6 +1499,10 @@ async function bootstrap() {
         `Date: ${travelDate}`,
         boardingStop && dropStop ? `Route: ${boardingStop} -> ${dropStop}` : '',
         seatNumbers.length ? `Seats: ${seatNumbers.join(', ')}` : '',
+        cancelledByLabel ? `Cancelled By: ${cancelledByLabel}` : '',
+        hasCancellationFee ? `Cancellation Fee: Rs. ${Math.round(cancellationFeeRaw)}` : '',
+        hasRefundAmount ? `Money Returned: Rs. ${Math.round(refundAmountRaw)}${hasRefundPercent ? ` (${Math.round(refundPercentRaw)}%)` : ''}` : '',
+        refundTier ? `Policy Applied: ${refundTier}` : '',
         `Refund Status: ${refundStatus}`,
         paymentId ? `Payment Ref: ${paymentId}` : '',
         refundNote,
@@ -1993,6 +2030,504 @@ async function bootstrap() {
             : status === 503
               ? 'AI auto-location key is invalid or not configured in Settings > Secrets.'
               : 'Unable to reach AI auto-location agent right now.',
+      });
+    }
+  });
+
+  /* ---------- Admin-Only AI Route & Distance Checker (Never Exposed to Passengers) ---------- */
+  app.post('/api/ai/check-route', async (req: Request, res: Response) => {
+    try {
+      const ai = getGeminiClient();
+      if (!ai) {
+        res.status(503).json({
+          error: 'AI route checker is not configured yet (missing GEMINI_API_KEY on server).',
+        });
+        return;
+      }
+
+      const ipKey = `ai-route-check:${getClientIpKey(req)}`;
+      if (!checkEmailRateLimit(ipKey, 20, 60_000)) {
+        res.status(429).json({
+          error: 'Too many AI route checks. Please wait a minute and try again.',
+        });
+        return;
+      }
+
+      const body = (req.body || {}) as Record<string, unknown>;
+      const routeName = sanitizeHeaderLine(body.routeName || '', 160);
+      const origin = sanitizeHeaderLine(body.origin || '', 160);
+      const destination = sanitizeHeaderLine(body.destination || '', 160);
+      const enteredDistanceKmRaw = Number(body.distanceKm);
+      const enteredDistanceKm =
+        Number.isFinite(enteredDistanceKmRaw) && enteredDistanceKmRaw >= 0
+          ? Math.min(20000, Math.round(enteredDistanceKmRaw * 10) / 10)
+          : 0;
+
+      if (!origin || !destination) {
+        res.status(400).json({ error: 'Starting point (origin) and destination are required.' });
+        return;
+      }
+
+      const rawStops = Array.isArray(body.stops) ? body.stops : [];
+      const stops = rawStops
+        .slice(0, 50)
+        .map((st, idx) => {
+          const item = (st && typeof st === 'object' ? st : {}) as Record<string, unknown>;
+          const d = item.distanceKm != null && item.distanceKm !== '' ? Number(item.distanceKm) : null;
+          return {
+            order: idx + 1,
+            name: sanitizeHeaderLine(typeof st === 'string' ? st : item.name || '', 160),
+            distanceKm: d !== null && Number.isFinite(d) && d >= 0 ? Math.min(20000, Math.round(d * 10) / 10) : null,
+            eta: item.eta ? sanitizeHeaderLine(item.eta, 24) : null,
+          };
+        })
+        .filter((st) => Boolean(st.name));
+
+      const auditPayload = {
+        routeName: routeName || `${origin} – ${destination}`,
+        origin,
+        destination,
+        enteredDistanceKm,
+        stops,
+      };
+
+      const systemInstruction = [
+        'You are the Go Route Admin AI Route & Distance Auditor.',
+        'Your output is strictly for administrators (never shown to passengers).',
+        'Verify whether the entered bus route, intermediate stops sequence, and total road distance (km) are geographically accurate and realistic.',
+        'Check all of the following:',
+        '1. Are origin, destination, and every intermediate stop real places along or reasonably near a single driving corridor (especially Indian state/district highways when in India)?',
+        '2. Are the intermediate stops ordered properly from origin to destination without backtracking or reversed order?',
+        '3. Does the entered total distanceKm match realistic highway/road driving distance (within ~20% is correct; 20%-35% off is warning; >35% off or impossibly low/high is wrong)?',
+        '4. If individual stop distanceKm values are provided, check if they increase monotonically from 0 at origin to total distance at destination and make geographic sense.',
+        'Set verdict to "correct" if both route and distance are realistic, "warning" if minor concern or uncertainty/slight mismatch, or "wrong" if stops are off-corridor/severely out of order or distance is clearly incorrect.',
+        'Keep summary to 1-2 crisp sentences, each issue short and actionable, and only include suggestedStopsOrder if reordering would fix the route.',
+      ].join(' ');
+
+      const interaction = await ai.interactions.create({
+        model: AI_AUTO_LOCATE_MODEL,
+        store: false,
+        system_instruction: systemInstruction,
+        generation_config: { thinking_level: 'low' },
+        input: `Audit this entered bus route and distance:\n${JSON.stringify(auditPayload)}`,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              verdict: { type: 'string', enum: ['correct', 'warning', 'wrong'] },
+              routeCorrect: { type: 'boolean' },
+              distanceCorrect: { type: 'boolean' },
+              estimatedDistanceKm: { type: 'number', description: 'Estimated realistic road driving distance in km.' },
+              confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
+              summary: { type: 'string', description: '1-2 sentence admin verdict explaining correctness or errors.' },
+              issues: {
+                type: 'array',
+                items: { type: 'string' },
+                description: 'List of specific route, stop order, or distance issues found (empty if none).',
+              },
+              suggestedStopsOrder: {
+                type: 'array',
+                items: { type: 'string' },
+                description: 'Corrected stop order from origin to destination if stops are out of order, otherwise empty array.',
+              },
+            },
+            required: [
+              'verdict',
+              'routeCorrect',
+              'distanceCorrect',
+              'estimatedDistanceKm',
+              'confidence',
+              'summary',
+              'issues',
+              'suggestedStopsOrder',
+            ],
+          },
+        },
+      });
+
+      const rawText = interaction.output_text?.trim() || '';
+      if (!rawText) {
+        res.status(502).json({ error: 'AI route checker returned an empty response.' });
+        return;
+      }
+
+      const parsed = JSON.parse(rawText) as Record<string, unknown>;
+      const verdict = ['correct', 'warning', 'wrong'].includes(String(parsed.verdict))
+        ? String(parsed.verdict)
+        : 'warning';
+      const confidence = ['high', 'medium', 'low'].includes(String(parsed.confidence))
+        ? String(parsed.confidence)
+        : 'medium';
+      const estRaw = Number(parsed.estimatedDistanceKm);
+      const estimatedDistanceKm =
+        Number.isFinite(estRaw) && estRaw >= 0
+          ? Math.min(20000, Math.round(estRaw * 10) / 10)
+          : null;
+      const differenceKm =
+        estimatedDistanceKm !== null
+          ? Math.round((enteredDistanceKm - estimatedDistanceKm) * 10) / 10
+          : null;
+      const issues = Array.isArray(parsed.issues)
+        ? parsed.issues
+            .slice(0, 15)
+            .map((x) => sanitizeHeaderLine(x, 220))
+            .filter(Boolean)
+        : [];
+      const suggestedStopsOrder = Array.isArray(parsed.suggestedStopsOrder)
+        ? parsed.suggestedStopsOrder
+            .slice(0, 50)
+            .map((x) => sanitizeHeaderLine(x, 160))
+            .filter(Boolean)
+        : [];
+
+      res.json({
+        routeName: auditPayload.routeName,
+        origin,
+        destination,
+        enteredDistanceKm,
+        estimatedDistanceKm,
+        differenceKm,
+        verdict,
+        routeCorrect: Boolean(parsed.routeCorrect),
+        distanceCorrect: Boolean(parsed.distanceCorrect),
+        confidence,
+        summary: sanitizeHeaderLine(parsed.summary || 'AI route check completed.', 580),
+        issues,
+        suggestedStopsOrder,
+        model: AI_AUTO_LOCATE_MODEL,
+        checkedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'AI route check request failed.';
+      const status =
+        /429|RESOURCE_EXHAUSTED|quota/i.test(msg)
+          ? 429
+          : /401|403|API_KEY_INVALID|PERMISSION_DENIED/i.test(msg)
+            ? 503
+            : 502;
+      res.status(status).json({
+        error:
+          status === 429
+            ? 'AI quota limit reached. Please try again shortly.'
+            : status === 503
+              ? 'AI route checker key is invalid or not configured in Settings > Secrets.'
+              : 'Unable to reach AI route checker right now.',
+      });
+    }
+  });
+
+  app.post('/api/ai/rearrange-route', async (req: Request, res: Response) => {
+    try {
+      const ai = getGeminiClient();
+      if (!ai) {
+        res.status(503).json({
+          error: 'AI route arranger is not configured yet (missing GEMINI_API_KEY on server).',
+        });
+        return;
+      }
+
+      const ipKey = `ai-route-rearrange:${getClientIpKey(req)}`;
+      if (!checkEmailRateLimit(ipKey, 20, 60_000)) {
+        res.status(429).json({
+          error: 'Too many AI route rearrangements. Please wait a minute and try again.',
+        });
+        return;
+      }
+
+      const body = (req.body || {}) as Record<string, unknown>;
+      const routeName = sanitizeHeaderLine(body.routeName || '', 160);
+      const origin = sanitizeHeaderLine(body.origin || '', 160);
+      const destination = sanitizeHeaderLine(body.destination || '', 160);
+      const enteredDistanceKmRaw = Number(body.distanceKm);
+      const previousDistanceKm =
+        Number.isFinite(enteredDistanceKmRaw) && enteredDistanceKmRaw >= 0
+          ? Math.min(20000, Math.round(enteredDistanceKmRaw * 10) / 10)
+          : 0;
+      const departureTime = sanitizeHeaderLine(body.departureTime || '', 24);
+
+      if (!origin || !destination) {
+        res.status(400).json({ error: 'Starting point (origin) and destination are required.' });
+        return;
+      }
+
+      const rawStops = Array.isArray(body.stops) ? body.stops : [];
+      const normalizedInputStops = rawStops
+        .slice(0, 50)
+        .map((st, idx) => {
+          const item = (st && typeof st === 'object' ? st : {}) as Record<string, unknown>;
+          const d = item.distanceKm != null && item.distanceKm !== '' ? Number(item.distanceKm) : null;
+          return {
+            index: idx,
+            name: sanitizeHeaderLine(typeof st === 'string' ? st : item.name || '', 160),
+            distanceKm:
+              d !== null && Number.isFinite(d) && d >= 0 ? Math.min(20000, Math.round(d * 10) / 10) : null,
+            eta: item.eta ? sanitizeHeaderLine(item.eta, 24) : '',
+          };
+        })
+        .filter((st) => Boolean(st.name));
+
+      const normKey = (v: string) =>
+        String(v || '')
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, ' ')
+          .trim();
+
+      const originKey = normKey(origin);
+      const destKey = normKey(destination);
+      const intermediateInputs = normalizedInputStops.filter((st, idx) => {
+        const k = normKey(st.name);
+        if (idx === 0 && (k === originKey || !k)) return false;
+        if (idx === normalizedInputStops.length - 1 && normalizedInputStops.length > 1 && k === destKey) {
+          return false;
+        }
+        return k !== originKey && k !== destKey;
+      });
+
+      const inputPayload = {
+        routeName: routeName || `${origin} – ${destination}`,
+        origin,
+        destination,
+        enteredTotalDistanceKm: previousDistanceKm,
+        departureTime: departureTime || '08:00',
+        intermediateStops: intermediateInputs.map((st, i) => ({
+          originalIndex: st.index,
+          currentPosition: i + 1,
+          name: st.name,
+          currentDistanceKm: st.distanceKm,
+          currentEta: st.eta || null,
+        })),
+      };
+
+      const systemInstruction = [
+        'You are the Go Route Admin AI Route Optimizer & Distance Calculator.',
+        'Your task is to rearrange the given bus route stops into the exact realistic geographic driving sequence from origin to destination along real highways/roads (especially Indian state/district highways when in India), and calculate accurate cumulative road distances in km from the origin.',
+        'Strict rules:',
+        '1. Keep the exact origin as the first stop with distanceKm = 0.',
+        '2. Keep the exact destination as the last stop with distanceKm = totalDistanceKm.',
+        '3. Include EVERY provided intermediate stop exactly once (preserve its original name and originalIndex) arranged in true driving order from origin to destination with zero backtracking.',
+        '4. Set distanceKm for every stop to realistic cumulative road driving distance from the origin, strictly non-decreasing from 0 up to totalDistanceKm.',
+        '5. Set totalDistanceKm to the realistic total road driving distance in km between origin and destination via those stops.',
+        '6. Provide realistic ETA strings in HH:MM (24-hour) format starting from departureTime (assume realistic bus highway speeds ~45-55 km/h for intercity, ~25-35 km/h for local/district). Keep valid existing ETAs when they already make sense.',
+        '7. Write a concise 1-2 sentence admin summary explaining what stops were reordered and how distances were corrected.',
+      ].join(' ');
+
+      const interaction = await ai.interactions.create({
+        model: AI_AUTO_LOCATE_MODEL,
+        store: false,
+        system_instruction: systemInstruction,
+        generation_config: { thinking_level: 'low' },
+        input: `Rearrange these stops in true driving order and assign accurate cumulative road distances:\n${JSON.stringify(inputPayload)}`,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              totalDistanceKm: {
+                type: 'number',
+                description: 'Realistic total road driving distance from origin to destination in km.',
+              },
+              orderedIntermediateStops: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    originalIndex: {
+                      type: 'integer',
+                      description: 'The originalIndex from intermediateStops input.',
+                    },
+                    name: { type: 'string' },
+                    distanceKm: {
+                      type: 'number',
+                      description: 'Cumulative road distance in km from origin.',
+                    },
+                    eta: { type: 'string', description: 'Estimated arrival time in HH:MM format.' },
+                  },
+                  required: ['originalIndex', 'name', 'distanceKm', 'eta'],
+                },
+                description: 'All intermediate stops sorted in true driving order from origin to destination.',
+              },
+              originEta: { type: 'string', description: 'Departure time at origin in HH:MM.' },
+              destinationEta: { type: 'string', description: 'Estimated arrival time at destination in HH:MM.' },
+              confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
+              summary: {
+                type: 'string',
+                description: '1-2 sentence explanation of stop order and distance corrections.',
+              },
+            },
+            required: [
+              'totalDistanceKm',
+              'orderedIntermediateStops',
+              'originEta',
+              'destinationEta',
+              'confidence',
+              'summary',
+            ],
+          },
+        },
+      });
+
+      const rawText = interaction.output_text?.trim() || '';
+      if (!rawText) {
+        res.status(502).json({ error: 'AI route arranger returned an empty response.' });
+        return;
+      }
+
+      const parsed = JSON.parse(rawText) as Record<string, unknown>;
+      const totalRaw = Number(parsed.totalDistanceKm);
+      const totalDistanceKm =
+        Number.isFinite(totalRaw) && totalRaw > 0
+          ? Math.min(20000, Math.round(totalRaw * 10) / 10)
+          : previousDistanceKm;
+
+      const aiMiddleRaw = Array.isArray(parsed.orderedIntermediateStops)
+        ? parsed.orderedIntermediateStops
+        : [];
+
+      const byOrigIdx = new Map<number, (typeof intermediateInputs)[number]>();
+      const byNormName = new Map<string, (typeof intermediateInputs)[number]>();
+      intermediateInputs.forEach((st) => {
+        byOrigIdx.set(st.index, st);
+        const k = normKey(st.name);
+        if (k && !byNormName.has(k)) byNormName.set(k, st);
+      });
+
+      const usedIndexes = new Set<number>();
+      const resolvedMiddle: Array<{
+        originalIndex: number | null;
+        name: string;
+        distanceKm: number;
+        eta: string;
+      }> = [];
+
+      for (const rawItem of aiMiddleRaw) {
+        if (!rawItem || typeof rawItem !== 'object') continue;
+        const item = rawItem as Record<string, unknown>;
+        const origIdxNum = Number(item.originalIndex);
+        let matched =
+          Number.isInteger(origIdxNum) && byOrigIdx.has(origIdxNum)
+            ? byOrigIdx.get(origIdxNum)
+            : undefined;
+        if (!matched) {
+          const itemNameKey = normKey(String(item.name || ''));
+          matched = byNormName.get(itemNameKey);
+        }
+        if (matched && usedIndexes.has(matched.index)) continue;
+        if (matched) usedIndexes.add(matched.index);
+
+        const distVal = Number(item.distanceKm);
+        const safeDist =
+          Number.isFinite(distVal) && distVal >= 0
+            ? Math.min(totalDistanceKm > 0 ? totalDistanceKm : 20000, Math.round(distVal * 10) / 10)
+            : 0;
+
+        resolvedMiddle.push({
+          originalIndex: matched ? matched.index : null,
+          name: matched ? matched.name : sanitizeHeaderLine(item.name || '', 160),
+          distanceKm: safeDist,
+          eta: sanitizeHeaderLine(item.eta || matched?.eta || 'TBD', 24) || 'TBD',
+        });
+      }
+
+      // Preserve any intermediate stop omitted by the AI so no admin data is silently dropped
+      intermediateInputs.forEach((st) => {
+        if (!usedIndexes.has(st.index)) {
+          resolvedMiddle.push({
+            originalIndex: st.index,
+            name: st.name,
+            distanceKm:
+              st.distanceKm != null && totalDistanceKm > 0
+                ? Math.min(totalDistanceKm, st.distanceKm)
+                : st.distanceKm ?? 0,
+            eta: st.eta || 'TBD',
+          });
+        }
+      });
+
+      const cappedMiddle = resolvedMiddle.slice(0, 48);
+
+      // Enforce monotonic non-decreasing cumulative distances from 0 to totalDistanceKm
+      let runningDist = 0;
+      const finalMiddle = cappedMiddle.map((st, idx) => {
+        let d = Number.isFinite(st.distanceKm) ? st.distanceKm : runningDist;
+        if (d < runningDist) d = runningDist;
+        if (totalDistanceKm > 0 && d > totalDistanceKm) d = totalDistanceKm;
+        if (totalDistanceKm > 0 && d === 0 && idx >= 0) {
+          d = Math.round(((totalDistanceKm * (idx + 1)) / (cappedMiddle.length + 1)) * 10) / 10;
+          if (d < runningDist) d = runningDist;
+        }
+        runningDist = Math.round(d * 10) / 10;
+        return {
+          originalIndex: st.originalIndex,
+          name: st.name,
+          distanceKm: runningDist,
+          eta: st.eta || 'TBD',
+        };
+      });
+
+      const finalTotalDistanceKm = Math.max(totalDistanceKm, runningDist);
+      const startOrig = normalizedInputStops[0];
+      const endOrig = normalizedInputStops.length > 1 ? normalizedInputStops[normalizedInputStops.length - 1] : null;
+      const orderedStops = [
+        {
+          originalIndex: startOrig && normKey(startOrig.name) === originKey ? startOrig.index : null,
+          name: origin,
+          distanceKm: 0,
+          eta: sanitizeHeaderLine(parsed.originEta || startOrig?.eta || departureTime || '08:00', 24) || '08:00',
+        },
+        ...finalMiddle,
+        {
+          originalIndex: endOrig && normKey(endOrig.name) === destKey ? endOrig.index : null,
+          name: destination,
+          distanceKm: Math.round(finalTotalDistanceKm * 10) / 10,
+          eta: sanitizeHeaderLine(parsed.destinationEta || endOrig?.eta || 'TBD', 24) || 'TBD',
+        },
+      ];
+
+      const origMiddleNames = intermediateInputs.map((s) => normKey(s.name));
+      const newMiddleNames = finalMiddle.map((s) => normKey(s.name));
+      const changedOrder =
+        origMiddleNames.length !== newMiddleNames.length ||
+        origMiddleNames.some((n, i) => n !== newMiddleNames[i]);
+      const changedDistance = Math.abs(finalTotalDistanceKm - previousDistanceKm) >= 1;
+      const confidence = ['high', 'medium', 'low'].includes(String(parsed.confidence))
+        ? String(parsed.confidence)
+        : 'medium';
+
+      res.json({
+        routeName: inputPayload.routeName,
+        origin,
+        destination,
+        previousDistanceKm,
+        totalDistanceKm: Math.round(finalTotalDistanceKm * 10) / 10,
+        orderedStops,
+        changedOrder,
+        changedDistance,
+        confidence,
+        summary: sanitizeHeaderLine(
+          parsed.summary || 'AI rearranged stops in geographic driving order and updated road distances.',
+          580
+        ),
+        model: AI_AUTO_LOCATE_MODEL,
+        rearrangedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'AI route rearrange request failed.';
+      const status =
+        /429|RESOURCE_EXHAUSTED|quota/i.test(msg)
+          ? 429
+          : /401|403|API_KEY_INVALID|PERMISSION_DENIED/i.test(msg)
+            ? 503
+            : 502;
+      res.status(status).json({
+        error:
+          status === 429
+            ? 'AI quota limit reached. Please try again shortly.'
+            : status === 503
+              ? 'AI route arranger key is invalid or not configured in Settings > Secrets.'
+              : 'Unable to reach AI route arranger right now.',
       });
     }
   });

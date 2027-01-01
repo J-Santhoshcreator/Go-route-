@@ -3,14 +3,21 @@
  */
 import {
   adminCancelTicketBooking,
+  adminMarkBookingRefunded,
   adminUpdateBusTicketConfig,
   adminUpdateTicketBooking,
   computeSeatFare,
 } from '../../core/api.js';
+import {
+  calculateCancellationRefund,
+  formatRefundStatusBadge,
+  renderRefundBreakdownHtml,
+  renderRefundPolicyTableHtml,
+} from '../../core/cancellation.js';
 import { icons } from '../../core/icons.js';
 import { getState } from '../../core/store.js';
 import { openModal, showConfirmModal, showToast } from '../../core/ui.js';
-import { escapeHtml, normalizeBusNumber } from '../../core/utils.js';
+import { escapeHtml, formatDateTime, normalizeBusNumber } from '../../core/utils.js';
 import { renderAdminShell, wireShellControls } from './shared.js';
 
 export function renderBookingsPage(root, navigate) {
@@ -24,6 +31,11 @@ export function renderBookingsPage(root, navigate) {
     const lockedSeatsCount = allBookings
       .filter((b) => (b.status || 'Confirmed') === 'Confirmed')
       .reduce((sum, b) => sum + (Array.isArray(b.seatNumbers) ? b.seatNumbers.length : 0), 0);
+    const cancelledBookings = allBookings.filter((b) => (b.status || 'Confirmed') === 'Cancelled');
+    const totalRefundAmount = cancelledBookings.reduce(
+      (sum, b) => sum + (Number.isFinite(Number(b.refundAmount)) ? Number(b.refundAmount) : 0),
+      0
+    );
 
     const list = allBookings.filter((b) => {
       const st = (b.status || 'Confirmed').toLowerCase();
@@ -54,6 +66,10 @@ export function renderBookingsPage(root, navigate) {
           <div class="a-kpi">
             <div><div class="a-kpi__label">Locked Seats</div><div class="a-kpi__value tabular" style="color:var(--color-primary);">${lockedSeatsCount}</div></div>
             <span class="a-kpi__icon">${icons.lock(18)}</span>
+          </div>
+          <div class="a-kpi">
+            <div><div class="a-kpi__label">Total Refunds</div><div class="a-kpi__value tabular" style="color:var(--color-warning, #b45309);">₹${Math.round(totalRefundAmount).toLocaleString('en-IN')}</div></div>
+            <span class="a-kpi__icon">${icons.creditCard(18)}</span>
           </div>
         </section>
 
@@ -151,8 +167,19 @@ export function renderBookingsPage(root, navigate) {
               ${
                 list.length
                   ? list
-                      .map(
-                        (bk) => `
+                      .map((bk) => {
+                        const isCancelled = (bk.status || 'Confirmed') === 'Cancelled';
+                        const hasRefundMeta = bk.refundAmount !== undefined && bk.refundAmount !== null;
+                        const refundAmt = hasRefundMeta ? Number(bk.refundAmount) : 0;
+                        const refundPct = Number(bk.refundPercent ?? 0);
+                        const feeAmt = Number(bk.cancellationFee ?? 0);
+                        const rBadge = formatRefundStatusBadge(
+                          bk.refundStatus || (isCancelled ? (refundAmt > 0 ? 'Pending' : 'No Refund') : 'None')
+                        );
+                        const canMarkRefunded =
+                          isCancelled && refundAmt > 0 && (bk.refundStatus || 'Pending') === 'Pending';
+
+                        return `
                         <tr>
                           <td class="mono font-semibold">${escapeHtml(bk.bookingId)}</td>
                           <td>
@@ -164,30 +191,50 @@ export function renderBookingsPage(root, navigate) {
                             <div class="text-xs text-muted">${escapeHtml(bk.boardingStop)} → ${escapeHtml(bk.dropStop)}</div>
                           </td>
                           <td>
-                            <div class="tabular text-xs">${escapeHtml(bk.travelDate)}</div>
+                            <div class="tabular text-xs">${escapeHtml(bk.travelDate)} · ${escapeHtml(bk.departureTime || '08:00')}</div>
                             <div class="mono font-semibold">${escapeHtml((bk.seatNumbers || []).join(', '))}</div>
                           </td>
                           <td class="tabular">
                             <div class="font-semibold">₹${escapeHtml(bk.totalFare ?? 0)}</div>
                             ${
-                              bk.paymentProvider
-                                ? `<div class="text-xs text-muted">${escapeHtml(String(bk.paymentProvider).toUpperCase())} · ${escapeHtml(bk.paymentStatus || 'Paid')}</div>`
-                                : ''
+                              isCancelled && hasRefundMeta
+                                ? `<div class="text-xs" style="color:${refundAmt > 0 ? 'var(--color-success)' : 'var(--color-danger)'};">
+                                    Return: ₹${refundAmt.toLocaleString('en-IN')} (${refundPct}%) · Fee: ₹${feeAmt.toLocaleString('en-IN')}
+                                  </div>`
+                                : bk.paymentProvider
+                                  ? `<div class="text-xs text-muted">${escapeHtml(String(bk.paymentProvider).toUpperCase())} · ${escapeHtml(bk.paymentStatus || 'Paid')}</div>`
+                                  : ''
                             }
                           </td>
-                          <td><span class="badge ${bk.status === 'Cancelled' ? 'badge--danger' : 'badge--success'}">${escapeHtml(bk.status || 'Confirmed')}</span></td>
+                          <td>
+                            <div class="stack-xs" style="gap:4px;">
+                              <span class="badge ${isCancelled ? 'badge--danger' : 'badge--success'}">${escapeHtml(bk.status || 'Confirmed')}</span>
+                              ${
+                                isCancelled
+                                  ? `<span class="badge ${rBadge.cls}">${escapeHtml(rBadge.label)}</span>`
+                                  : ''
+                              }
+                              ${
+                                isCancelled && bk.cancelledBy
+                                  ? `<span class="text-xs text-muted">by ${escapeHtml(bk.cancelledBy === 'admin' ? 'Admin' : 'Passenger')}${bk.cancelledAt ? ` · ${escapeHtml(formatDateTime(bk.cancelledAt))}` : ''}</span>`
+                                  : ''
+                              }
+                            </div>
+                          </td>
                           <td>
                             <div class="table__actions">
                               <button type="button" class="btn btn--secondary btn--sm" data-edit-bkg="${escapeHtml(bk.bookingId)}">Edit Ticket</button>
                               ${
-                                (bk.status || 'Confirmed') !== 'Cancelled'
-                                  ? `<button type="button" class="btn btn--danger-outline btn--sm" data-cancel-bkg="${escapeHtml(bk.bookingId)}">Cancel &amp; Release</button>`
-                                  : '<span class="text-xs text-muted">Released</span>'
+                                !isCancelled
+                                  ? `<button type="button" class="btn btn--danger-outline btn--sm" data-cancel-bkg="${escapeHtml(bk.bookingId)}">Cancel &amp; Refund</button>`
+                                  : canMarkRefunded
+                                    ? `<button type="button" class="btn btn--primary btn--sm" data-mark-refunded="${escapeHtml(bk.bookingId)}">Mark Refunded</button>`
+                                    : '<span class="text-xs text-muted">Released</span>'
                               }
                             </div>
                           </td>
-                        </tr>`
-                      )
+                        </tr>`;
+                      })
                       .join('')
                   : `<tr><td colspan="7" style="text-align:center; padding:32px; color:var(--color-text-secondary);">No online ticket bookings recorded yet.</td></tr>`
               }
@@ -379,22 +426,125 @@ export function renderBookingsPage(root, navigate) {
         const bookingId = btn.dataset.cancelBkg;
         const bk = (getState().ticketBookings || []).find((x) => x.bookingId === bookingId);
         if (!bk) return;
+
+        const baseCalc = calculateCancellationRefund(bk);
+        openModal({
+          title: `Cancel Booking & Calculate Refund — ${bookingId}`,
+          bodyHtml: `
+            <div class="stack-md">
+              <div class="ref-pair">
+                <div>
+                  <div class="ref-pair__label">Passenger &amp; Bus</div>
+                  <div class="ref-pair__val">${escapeHtml(bk.passengerName || '—')} · ${escapeHtml(bk.busNumber)}</div>
+                </div>
+                <div>
+                  <div class="ref-pair__label">Travel Date &amp; Seats</div>
+                  <div class="ref-pair__val tabular">${escapeHtml(bk.travelDate)} ${escapeHtml(bk.departureTime || '08:00')} · ${escapeHtml((bk.seatNumbers || []).join(', '))}</div>
+                </div>
+              </div>
+
+              <div id="admin-refund-breakdown">${renderRefundBreakdownHtml(baseCalc)}</div>
+              <div id="admin-refund-policy">${renderRefundPolicyTableHtml(baseCalc.tierId)}</div>
+
+              <div class="stack-sm">
+                <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+                  <input id="admin-full-refund-toggle" type="checkbox" style="width:17px; height:17px;" />
+                  <span class="text-sm font-medium">Override with 100% full refund (bus / operator cancellation)</span>
+                </label>
+                <label id="admin-mark-refunded-wrap" style="display:${baseCalc.refundAmount > 0 ? 'flex' : 'none'}; align-items:center; gap:8px; cursor:pointer;">
+                  <input id="admin-mark-refunded-toggle" type="checkbox" style="width:17px; height:17px;" />
+                  <span class="text-sm">Mark refund as already completed (Refunded)</span>
+                </label>
+              </div>
+
+              <div class="form-field">
+                <label for="admin-cancel-reason" class="form-label">Cancellation reason (optional)</label>
+                <input id="admin-cancel-reason" class="input" maxlength="200" placeholder="e.g. Passenger request or trip cancelled" />
+              </div>
+              <p id="admin-cancel-err" class="form-error" hidden></p>
+            </div>
+          `,
+          footerButtons: [
+            { label: 'Keep Booking', variant: 'btn--secondary' },
+            {
+              label: 'Cancel Booking & Release Seats',
+              variant: 'btn--danger',
+              onClick: async (backdrop) => {
+                const errEl = backdrop.querySelector('#admin-cancel-err');
+                if (errEl) errEl.hidden = true;
+                const fullRefundOverride = Boolean(
+                  backdrop.querySelector('#admin-full-refund-toggle')?.checked
+                );
+                const markRefunded = Boolean(
+                  backdrop.querySelector('#admin-mark-refunded-toggle')?.checked
+                );
+                const reason = backdrop.querySelector('#admin-cancel-reason')?.value?.trim() || '';
+
+                try {
+                  const { refund } = await adminCancelTicketBooking(bookingId, {
+                    reason,
+                    fullRefundOverride,
+                    markRefunded,
+                  });
+                  showToast({
+                    title: 'Booking cancelled & seats released',
+                    message: `Refund to passenger: ₹${refund.refundAmount.toLocaleString('en-IN')} (${refund.refundPercent}%). Status: ${refund.refundStatus}.`,
+                    type: 'warning',
+                    duration: 6500,
+                  });
+                  draw();
+                  return true;
+                } catch (err) {
+                  if (errEl) {
+                    errEl.textContent = err?.message || 'Unable to cancel booking.';
+                    errEl.hidden = false;
+                  }
+                  return false;
+                }
+              },
+            },
+          ],
+          onMount: (backdrop) => {
+            const overrideToggle = backdrop.querySelector('#admin-full-refund-toggle');
+            const markWrap = backdrop.querySelector('#admin-mark-refunded-wrap');
+            const breakdownHost = backdrop.querySelector('#admin-refund-breakdown');
+            const policyHost = backdrop.querySelector('#admin-refund-policy');
+            const syncPreview = () => {
+              const calc = calculateCancellationRefund(bk, {
+                forceFullRefund: Boolean(overrideToggle?.checked),
+              });
+              if (breakdownHost) breakdownHost.innerHTML = renderRefundBreakdownHtml(calc);
+              if (policyHost) policyHost.innerHTML = renderRefundPolicyTableHtml(calc.tierId);
+              if (markWrap) markWrap.style.display = calc.refundAmount > 0 ? 'flex' : 'none';
+            };
+            overrideToggle?.addEventListener('change', syncPreview);
+          },
+        });
+      });
+    });
+
+    root.querySelectorAll('[data-mark-refunded]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const bookingId = btn.dataset.markRefunded;
+        const bk = (getState().ticketBookings || []).find((x) => x.bookingId === bookingId);
+        if (!bk) return;
+        const amt = Number(bk.refundAmount ?? 0);
         showConfirmModal({
-          title: 'Cancel Booking & Release Seats',
-          message: `Cancel booking ${bookingId} for ${bk.passengerName} and release seat(s) ${(bk.seatNumbers || []).join(', ')} on ${bk.busNumber}?`,
-          confirmLabel: 'Cancel & Release',
-          variant: 'btn--danger',
+          title: 'Mark Refund Completed',
+          message: `Confirm that ₹${amt.toLocaleString('en-IN')} has been returned to ${bk.passengerName} for booking ${bookingId}?`,
+          confirmLabel: 'Mark Refunded',
+          variant: 'btn--primary',
           onConfirm: async () => {
             try {
-              await adminCancelTicketBooking(bookingId);
+              await adminMarkBookingRefunded(bookingId);
               showToast({
-                title: 'Booking cancelled',
-                message: `Released seat(s) ${(bk.seatNumbers || []).join(', ')} for re-booking.`,
-                type: 'warning',
+                title: 'Refund marked completed',
+                message: `Booking ${bookingId} refund of ₹${amt.toLocaleString('en-IN')} is now marked Refunded.`,
+                type: 'success',
               });
               draw();
             } catch (err) {
-              showToast({ title: 'Cancel failed', message: err.message, type: 'danger' });
+              showToast({ title: 'Update failed', message: err.message, type: 'danger' });
             }
           },
         });

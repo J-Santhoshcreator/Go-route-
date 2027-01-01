@@ -184,9 +184,8 @@ export function renderPassengerLayout({ activeTab = '', busNumber = '', showBott
           ${renderBrand({ href: '#/' })}
           <nav class="p-header__nav" aria-label="Passenger navigation">
             <a href="#/" class="p-header__link ${activeTab === 'lookup' ? 'is-active' : ''}">Find Bus</a>
+            <a href="#/corridor" class="p-header__link ${activeTab === 'corridor' ? 'is-active' : ''}">Live Buses</a>
             <a href="#/book" class="p-header__link ${activeTab === 'book' ? 'is-active' : ''}">Book Ticket</a>
-            <a href="#/feedback" class="p-header__link ${activeTab === 'feedback' ? 'is-active' : ''}">Feedback</a>
-            <a href="#/contact" class="p-header__link ${activeTab === 'contact' ? 'is-active' : ''}">Contact</a>
             <a href="#/privacy" class="p-header__link hide-xs ${activeTab === 'privacy' ? 'is-active' : ''}">Privacy</a>
           </nav>
         </div>
@@ -197,8 +196,12 @@ export function renderPassengerLayout({ activeTab = '', busNumber = '', showBott
       </main>
 
       <footer class="p-footer ${showBusBottomNav ? 'p-footer--with-bnav' : ''}">
-        <div class="p-footer__inner p-footer__inner--credit">
+        <div class="p-footer__inner">
           <span class="p-footer__credit">Developed by <strong class="p-footer__developer">Santhosh J</strong></span>
+          <nav class="p-footer__links" aria-label="Support navigation">
+            <a href="#/feedback" class="p-header__link ${activeTab === 'feedback' ? 'is-active' : ''}">Feedback</a>
+            <a href="#/contact" class="p-header__link ${activeTab === 'contact' ? 'is-active' : ''}">Contact</a>
+          </nav>
         </div>
       </footer>
     </div>
