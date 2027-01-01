@@ -1,3 +1,8 @@
+/**
+ * GoRoute App State Store
+ * Keeps the app's current data in memory, saves a safe copy to localStorage,
+ * and strips admin-only AI routeAudits before caching so passengers never see them.
+ */
 import { APP_CONFIG } from './config.js';
 import { createDemoState } from './demo-data.js';
 

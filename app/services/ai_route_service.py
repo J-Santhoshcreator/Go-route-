@@ -1,4 +1,14 @@
-"""Server-side Gemini AI helpers mirrored for the optional Python Flask backend."""
+"""
+Simple Gemini AI helper functions for the optional Python Flask backend.
+
+This file mirrors the AI endpoints in server.ts:
+1. ai_status()          -> tells if GEMINI_API_KEY is configured
+2. ai_auto_locate()     -> estimates where a bus is when staff GPS is off
+3. ai_check_route()     -> checks if a route and distance look right (admin only)
+4. ai_rearrange_route() -> sorts stops in driving order with road distances (admin only)
+
+All functions return simple (http_status_code, response_dict) pairs.
+"""
 
 from collections import deque
 import json
@@ -9,38 +19,49 @@ import time
 
 from app.models.schemas import utc_now_iso
 
+# google-genai is optional so basic unit tests can run without installing it
 try:
     from google import genai
-except ImportError:  # pragma: no cover - optional when running bare stdlib tests
+except ImportError:  # pragma: no cover
     genai = None
 
+# Default Gemini model used by all AI features
 AI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-helium").strip() or "gemini-helium"
 
+# Thread-safe in-memory rate limit and cache storage
 _rate_lock = threading.Lock()
-_rate_buckets: dict[str, deque[float]] = {}
-_locate_cache: dict[str, tuple[float, dict]] = {}
-_LOCATE_CACHE_TTL_SEC = 180.0
+_rate_buckets = {}
+_locate_cache = {}
+LOCATE_CACHE_SECONDS = 180.0
 
+
+# ---------------------------------------------------------------------------
+# 1. Small helper functions (easy to read & reuse)
+# ---------------------------------------------------------------------------
 
 def reset_ai_state():
-    """Clear in-memory AI rate-limit and estimate caches (used by unit tests)."""
+    """Clear in-memory caches and rate limits (mainly used in tests)."""
     with _rate_lock:
         _rate_buckets.clear()
         _locate_cache.clear()
 
 
 def sanitize_line(value, max_len=160):
-    """Collapse control characters/whitespace and bound string length."""
-    cleaned = re.sub(r"[\r\n\t]+", " ", str(value or "")).strip()
-    return cleaned[:max_len]
+    """Remove line breaks/tabs and trim text to a safe max length."""
+    text = str(value or "")
+    text = re.sub(r"[\r\n\t]+", " ", text).strip()
+    return text[:max_len]
 
 
 def norm_key(value):
-    """Normalize stop/place names for reliable duplicate and endpoint matching."""
-    return re.sub(r"[^a-z0-9]+", " ", str(value or "").lower()).strip()
+    """Turn a stop name into lowercase words so matching is forgiving."""
+    text = str(value or "").lower()
+    text = re.sub(r"[^a-z0-9]+", " ", text)
+    return text.strip()
 
 
-def _safe_float(value, default=None):
+def to_number(value, default=None):
+    """Safely convert a value to float. Returns default if invalid."""
     if value is None or value == "":
         return default
     try:
@@ -52,37 +73,52 @@ def _safe_float(value, default=None):
     return num
 
 
-def _round_km(value, minimum=0.0, maximum=20000.0):
+def round_km(value, minimum=0.0, maximum=20000.0):
+    """Clamp a distance in km to safe limits and round to 1 decimal place."""
     clamped = max(minimum, min(maximum, float(value)))
     return round(clamped, 1)
 
 
+def pick_confidence(value):
+    """Allow only high, medium, or low confidence labels."""
+    if value in ("high", "medium", "low"):
+        return value
+    return "medium"
+
+
 def check_rate_limit(key, max_requests=20, window_sec=60.0):
-    """Sliding-window in-memory rate limit matching the Express backend."""
+    """Allow up to max_requests calls per IP inside window_sec seconds."""
     now = time.monotonic()
     cutoff = now - window_sec
     with _rate_lock:
-        bucket = _rate_buckets.setdefault(key, deque())
+        if key not in _rate_buckets:
+            _rate_buckets[key] = deque()
+        bucket = _rate_buckets[key]
+
+        # Remove timestamps older than the time window
         while bucket and bucket[0] < cutoff:
             bucket.popleft()
+
         if len(bucket) >= max_requests:
             return False
+
         bucket.append(now)
         return True
 
 
 def _get_gemini_client():
+    """Create a Gemini client using GEMINI_API_KEY from the server environment."""
     api_key = str(os.environ.get("GEMINI_API_KEY") or "").strip()
     if not api_key or genai is None:
-        return None, api_key
-    client = genai.Client(
+        return None
+    return genai.Client(
         api_key=api_key,
         http_options={"headers": {"User-Agent": "aistudio-build"}},
     )
-    return client, api_key
 
 
 def _map_upstream_error(err, feature_label):
+    """Turn Gemini errors into friendly HTTP status codes and messages."""
     msg = str(err or "")
     if re.search(r"429|RESOURCE_EXHAUSTED|quota", msg, re.IGNORECASE):
         return 429, "AI quota limit reached. Please try again shortly."
@@ -91,74 +127,46 @@ def _map_upstream_error(err, feature_label):
     return 502, f"Unable to reach {feature_label.lower()} right now."
 
 
-def ai_status():
-    """Return non-secret AI configuration readiness."""
-    enabled = bool(str(os.environ.get("GEMINI_API_KEY") or "").strip()) and genai is not None
-    return {"enabled": enabled, "model": AI_MODEL}
-
-
-def _extract_interaction_json(interaction):
-    raw_text = (getattr(interaction, "output_text", None) or "").strip()
+def _read_json_output(interaction):
+    """Read and parse the JSON text returned by Gemini."""
+    raw_text = getattr(interaction, "output_text", None) or ""
+    raw_text = raw_text.strip()
     if not raw_text:
         raise ValueError("Empty response from AI model.")
     return json.loads(raw_text)
 
 
-def clamp_coord_to_corridor(lat, lng, stops, active_stop_index):
-    """Keep estimated bus coordinates inside a valid corridor bounding box."""
-    coord_stops = [
-        st for st in stops
-        if _safe_float(st.get("lat")) is not None and _safe_float(st.get("lng")) is not None
-    ]
-    lat_num = _safe_float(lat)
-    lng_num = _safe_float(lng)
-    if not coord_stops:
-        return {
-            "lat": round(lat_num, 6) if lat_num is not None else 0.0,
-            "lng": round(lng_num, 6) if lng_num is not None else 0.0,
-        }
-    lats = [float(st["lat"]) for st in coord_stops]
-    lngs = [float(st["lng"]) for st in coord_stops]
-    pad_lat = max(0.08, (max(lats) - min(lats)) * 0.25)
-    pad_lng = max(0.08, (max(lngs) - min(lngs)) * 0.25)
-    fallback = stops[min(max(0, active_stop_index), len(stops) - 1)]
-    fb_lat = _safe_float(fallback.get("lat"), float(coord_stops[0]["lat"]))
-    fb_lng = _safe_float(fallback.get("lng"), float(coord_stops[0]["lng"]))
-    if lat_num is None or lng_num is None:
-        return {"lat": round(fb_lat, 6), "lng": round(fb_lng, 6)}
-    return {
-        "lat": round(max(min(lats) - pad_lat, min(max(lats) + pad_lat, lat_num)), 6),
-        "lng": round(max(min(lngs) - pad_lng, min(max(lngs) + pad_lng, lng_num)), 6),
-    }
-
-
-def _sanitize_stops(raw_stops):
+def _clean_stops_list(raw_stops):
+    """Clean and limit up to 50 stops coming from the browser."""
     if not isinstance(raw_stops, list):
         return []
+
     cleaned = []
-    for idx, st in enumerate(raw_stops[:50]):
-        if isinstance(st, str):
-            name = sanitize_line(st, 160)
-            dist = None
+    for idx, stop in enumerate(raw_stops[:50]):
+        if isinstance(stop, str):
+            name = sanitize_line(stop, 160)
+            distance_km = None
             eta = ""
             lat = None
             lng = None
-        elif isinstance(st, dict):
-            name = sanitize_line(st.get("name") or "", 160)
-            d_raw = _safe_float(st.get("distanceKm"))
-            dist = _round_km(d_raw) if d_raw is not None and d_raw >= 0 else None
-            eta = sanitize_line(st.get("eta") or "", 24)
-            lat = _safe_float(st.get("lat"))
-            lng = _safe_float(st.get("lng"))
+        elif isinstance(stop, dict):
+            name = sanitize_line(stop.get("name") or "", 160)
+            raw_dist = to_number(stop.get("distanceKm"))
+            distance_km = round_km(raw_dist) if raw_dist is not None and raw_dist >= 0 else None
+            eta = sanitize_line(stop.get("eta") or "", 24)
+            lat = to_number(stop.get("lat"))
+            lng = to_number(stop.get("lng"))
         else:
             continue
+
         if not name:
             continue
+
         cleaned.append(
             {
                 "index": idx,
                 "name": name,
-                "distanceKm": dist,
+                "distanceKm": distance_km,
                 "eta": eta,
                 "lat": lat,
                 "lng": lng,
@@ -167,148 +175,221 @@ def _sanitize_stops(raw_stops):
     return cleaned
 
 
+def clamp_coord_to_corridor(lat, lng, stops, active_stop_index):
+    """Keep an AI-estimated bus pin close to the route's real stop coordinates."""
+    stops_with_coords = []
+    for stop in stops:
+        if to_number(stop.get("lat")) is not None and to_number(stop.get("lng")) is not None:
+            stops_with_coords.append(stop)
+
+    lat_num = to_number(lat)
+    lng_num = to_number(lng)
+
+    if not stops_with_coords:
+        return {
+            "lat": round(lat_num, 6) if lat_num is not None else 0.0,
+            "lng": round(lng_num, 6) if lng_num is not None else 0.0,
+        }
+
+    lats = [float(stop["lat"]) for stop in stops_with_coords]
+    lngs = [float(stop["lng"]) for stop in stops_with_coords]
+
+    # Add a small padding around the route box so pins do not jump far away
+    pad_lat = max(0.08, (max(lats) - min(lats)) * 0.25)
+    pad_lng = max(0.08, (max(lngs) - min(lngs)) * 0.25)
+
+    safe_index = min(max(0, active_stop_index), len(stops) - 1)
+    fallback_stop = stops[safe_index]
+    fallback_lat = to_number(fallback_stop.get("lat"), float(stops_with_coords[0]["lat"]))
+    fallback_lng = to_number(fallback_stop.get("lng"), float(stops_with_coords[0]["lng"]))
+
+    if lat_num is None or lng_num is None:
+        return {"lat": round(fallback_lat, 6), "lng": round(fallback_lng, 6)}
+
+    safe_lat = max(min(lats) - pad_lat, min(max(lats) + pad_lat, lat_num))
+    safe_lng = max(min(lngs) - pad_lng, min(max(lngs) + pad_lng, lng_num))
+    return {"lat": round(safe_lat, 6), "lng": round(safe_lng, 6)}
+
+
 def normalize_stops_for_rearrange(origin, destination, raw_stops):
-    """Split input stops into endpoints and unique intermediate stops."""
-    normalized = _sanitize_stops(raw_stops)
+    """Separate Start and End stops from the intermediate stops in between."""
+    all_stops = _clean_stops_list(raw_stops)
     origin_key = norm_key(origin)
     dest_key = norm_key(destination)
-    intermediates = []
-    for idx, st in enumerate(normalized):
-        k = norm_key(st["name"])
-        if idx == 0 and (k == origin_key or not k):
+    middle_stops = []
+
+    for idx, stop in enumerate(all_stops):
+        stop_key = norm_key(stop["name"])
+        is_first = idx == 0 and (stop_key == origin_key or not stop_key)
+        is_last = idx == len(all_stops) - 1 and len(all_stops) > 1 and stop_key == dest_key
+        if is_first or is_last or stop_key == origin_key or stop_key == dest_key:
             continue
-        if idx == len(normalized) - 1 and len(normalized) > 1 and k == dest_key:
-            continue
-        if k in (origin_key, dest_key):
-            continue
-        intermediates.append(st)
-    return normalized, intermediates
+        middle_stops.append(stop)
+
+    return all_stops, middle_stops
 
 
-def build_rearranged_response(origin, destination, route_name, previous_distance_km, departure_time, normalized_inputs, intermediates, parsed):
-    """Apply monotonic distance invariants and preserve every admin stop."""
-    total_raw = _safe_float(parsed.get("totalDistanceKm"))
-    total_distance_km = _round_km(total_raw) if total_raw is not None and total_raw > 0 else previous_distance_km
+def build_rearranged_response(
+    origin,
+    destination,
+    route_name,
+    previous_distance_km,
+    departure_time,
+    normalized_inputs,
+    intermediates,
+    parsed,
+):
+    """
+    Build the final rearranged route response.
 
-    ai_middle_raw = parsed.get("orderedIntermediateStops")
-    if not isinstance(ai_middle_raw, list):
-        ai_middle_raw = []
+    Safety checks:
+    - Origin is always first at 0 km.
+    - Destination is always last at totalDistanceKm.
+    - Every intermediate stop is kept (nothing is dropped by mistake).
+    - Cumulative distances never go backwards.
+    """
+    raw_total = to_number(parsed.get("totalDistanceKm"))
+    if raw_total is not None and raw_total > 0:
+        total_distance_km = round_km(raw_total)
+    else:
+        total_distance_km = previous_distance_km
 
-    by_orig_idx = {st["index"]: st for st in intermediates}
-    by_norm_name = {}
-    for st in intermediates:
-        k = norm_key(st["name"])
-        if k and k not in by_norm_name:
-            by_norm_name[k] = st
+    ai_middle_list = parsed.get("orderedIntermediateStops")
+    if not isinstance(ai_middle_list, list):
+        ai_middle_list = []
+
+    # Build simple lookup tables so we can match AI stops back to original stops
+    by_index = {}
+    by_name = {}
+    for stop in intermediates:
+        by_index[stop["index"]] = stop
+        key = norm_key(stop["name"])
+        if key and key not in by_name:
+            by_name[key] = stop
 
     used_indices = set()
-    resolved_middle = []
+    matched_middle = []
 
-    for item in ai_middle_raw:
+    for item in ai_middle_list:
         if not isinstance(item, dict):
             continue
-        orig_idx_val = item.get("originalIndex")
-        matched = by_orig_idx.get(orig_idx_val) if isinstance(orig_idx_val, int) and not isinstance(orig_idx_val, bool) else None
+
+        orig_idx = item.get("originalIndex")
+        matched = None
+        if isinstance(orig_idx, int) and not isinstance(orig_idx, bool):
+            matched = by_index.get(orig_idx)
         if matched is None:
-            matched = by_norm_name.get(norm_key(item.get("name") or ""))
+            matched = by_name.get(norm_key(item.get("name") or ""))
+
         if matched is not None and matched["index"] in used_indices:
             continue
         if matched is not None:
             used_indices.add(matched["index"])
 
-        dist_val = _safe_float(item.get("distanceKm"))
-        cap = total_distance_km if total_distance_km > 0 else 20000.0
-        safe_dist = _round_km(dist_val, 0.0, cap) if dist_val is not None and dist_val >= 0 else 0.0
-        resolved_middle.append(
+        raw_dist = to_number(item.get("distanceKm"))
+        max_km = total_distance_km if total_distance_km > 0 else 20000.0
+        safe_dist = round_km(raw_dist, 0.0, max_km) if raw_dist is not None and raw_dist >= 0 else 0.0
+
+        fallback_eta = matched["eta"] if matched is not None else ""
+        matched_middle.append(
             {
                 "originalIndex": matched["index"] if matched is not None else None,
                 "name": matched["name"] if matched is not None else sanitize_line(item.get("name") or "", 160),
                 "distanceKm": safe_dist,
-                "eta": sanitize_line(item.get("eta") or (matched["eta"] if matched else "") or "TBD", 24) or "TBD",
+                "eta": sanitize_line(item.get("eta") or fallback_eta or "TBD", 24) or "TBD",
             }
         )
 
-    for st in intermediates:
-        if st["index"] not in used_indices:
-            fallback_dist = st["distanceKm"] if st["distanceKm"] is not None else 0.0
-            if total_distance_km > 0:
-                fallback_dist = min(total_distance_km, fallback_dist)
-            resolved_middle.append(
-                {
-                    "originalIndex": st["index"],
-                    "name": st["name"],
-                    "distanceKm": _round_km(fallback_dist),
-                    "eta": st["eta"] or "TBD",
-                }
-            )
+    # Keep any stop that the AI accidentally left out
+    for stop in intermediates:
+        if stop["index"] in used_indices:
+            continue
+        fallback_dist = stop["distanceKm"] if stop["distanceKm"] is not None else 0.0
+        if total_distance_km > 0:
+            fallback_dist = min(total_distance_km, fallback_dist)
+        matched_middle.append(
+            {
+                "originalIndex": stop["index"],
+                "name": stop["name"],
+                "distanceKm": round_km(fallback_dist),
+                "eta": stop["eta"] or "TBD",
+            }
+        )
 
-    capped_middle = resolved_middle[:48]
-    running_dist = 0.0
+    # Limit to 48 intermediate stops (50 total with Start & Destination)
+    capped_middle = matched_middle[:48]
+    running_km = 0.0
     final_middle = []
-    for idx, st in enumerate(capped_middle):
-        d = _safe_float(st["distanceKm"], running_dist)
-        if d < running_dist:
-            d = running_dist
-        if total_distance_km > 0 and d > total_distance_km:
-            d = total_distance_km
-        if total_distance_km > 0 and d == 0:
-            d = _round_km((total_distance_km * (idx + 1)) / (len(capped_middle) + 1))
-            if d < running_dist:
-                d = running_dist
-        running_dist = _round_km(d)
+
+    for idx, stop in enumerate(capped_middle):
+        dist = to_number(stop["distanceKm"], running_km)
+        if dist < running_km:
+            dist = running_km
+        if total_distance_km > 0 and dist > total_distance_km:
+            dist = total_distance_km
+        if total_distance_km > 0 and dist == 0:
+            even_split = (total_distance_km * (idx + 1)) / (len(capped_middle) + 1)
+            dist = max(running_km, round_km(even_split))
+
+        running_km = round_km(dist)
         final_middle.append(
             {
-                "originalIndex": st["originalIndex"],
-                "name": st["name"],
-                "distanceKm": running_dist,
-                "eta": st["eta"] or "TBD",
+                "originalIndex": stop["originalIndex"],
+                "name": stop["name"],
+                "distanceKm": running_km,
+                "eta": stop["eta"] or "TBD",
             }
         )
 
-    final_total = _round_km(max(total_distance_km, running_dist))
+    final_total_km = round_km(max(total_distance_km, running_km))
     origin_key = norm_key(origin)
     dest_key = norm_key(destination)
-    start_orig = normalized_inputs[0] if normalized_inputs else None
-    end_orig = normalized_inputs[-1] if len(normalized_inputs) > 1 else None
+
+    first_input = normalized_inputs[0] if normalized_inputs else None
+    last_input = normalized_inputs[-1] if len(normalized_inputs) > 1 else None
+
+    origin_index = None
+    if first_input and norm_key(first_input["name"]) == origin_key:
+        origin_index = first_input["index"]
+
+    dest_index = None
+    if last_input and norm_key(last_input["name"]) == dest_key:
+        dest_index = last_input["index"]
+
+    origin_eta_fallback = (first_input["eta"] if first_input else "") or departure_time or "08:00"
+    dest_eta_fallback = (last_input["eta"] if last_input else "") or "TBD"
 
     ordered_stops = [
         {
-            "originalIndex": start_orig["index"] if start_orig and norm_key(start_orig["name"]) == origin_key else None,
+            "originalIndex": origin_index,
             "name": origin,
             "distanceKm": 0.0,
-            "eta": sanitize_line(
-                parsed.get("originEta") or (start_orig["eta"] if start_orig else "") or departure_time or "08:00",
-                24,
-            ) or "08:00",
-        },
-        *final_middle,
-        {
-            "originalIndex": end_orig["index"] if end_orig and norm_key(end_orig["name"]) == dest_key else None,
-            "name": destination,
-            "distanceKm": final_total,
-            "eta": sanitize_line(
-                parsed.get("destinationEta") or (end_orig["eta"] if end_orig else "") or "TBD",
-                24,
-            ) or "TBD",
-        },
+            "eta": sanitize_line(parsed.get("originEta") or origin_eta_fallback, 24) or "08:00",
+        }
     ]
+    ordered_stops.extend(final_middle)
+    ordered_stops.append(
+        {
+            "originalIndex": dest_index,
+            "name": destination,
+            "distanceKm": final_total_km,
+            "eta": sanitize_line(parsed.get("destinationEta") or dest_eta_fallback, 24) or "TBD",
+        }
+    )
 
-    orig_mid_keys = [norm_key(st["name"]) for st in intermediates]
-    new_mid_keys = [norm_key(st["name"]) for st in final_middle]
-    changed_order = orig_mid_keys != new_mid_keys
-    changed_distance = abs(final_total - previous_distance_km) >= 1.0
-    confidence = parsed.get("confidence") if parsed.get("confidence") in ("high", "medium", "low") else "medium"
+    old_order = [norm_key(stop["name"]) for stop in intermediates]
+    new_order = [norm_key(stop["name"]) for stop in final_middle]
 
     return {
         "routeName": route_name,
         "origin": origin,
         "destination": destination,
         "previousDistanceKm": previous_distance_km,
-        "totalDistanceKm": final_total,
+        "totalDistanceKm": final_total_km,
         "orderedStops": ordered_stops,
-        "changedOrder": changed_order,
-        "changedDistance": changed_distance,
-        "confidence": confidence,
+        "changedOrder": old_order != new_order,
+        "changedDistance": abs(final_total_km - previous_distance_km) >= 1.0,
+        "confidence": pick_confidence(parsed.get("confidence")),
         "summary": sanitize_line(
             parsed.get("summary") or "AI rearranged stops in geographic driving order and updated road distances.",
             580,
@@ -318,29 +399,46 @@ def build_rearranged_response(origin, destination, route_name, previous_distance
     }
 
 
+# ---------------------------------------------------------------------------
+# 2. Public AI API functions called by app/routes/api/ai.py
+# ---------------------------------------------------------------------------
+
+def ai_status():
+    """Return whether Gemini AI is configured (never exposes the API key)."""
+    has_key = bool(str(os.environ.get("GEMINI_API_KEY") or "").strip())
+    return {
+        "enabled": has_key and genai is not None,
+        "model": AI_MODEL,
+    }
+
+
 def ai_auto_locate(payload, client_ip="unknown"):
-    """Estimate current bus position along route when staff GPS is unavailable."""
-    client, _ = _get_gemini_client()
+    """Estimate where a bus is along its route when staff GPS is turned off."""
+    client = _get_gemini_client()
     if client is None:
         return 503, {"error": "AI auto-location is not configured yet (missing GEMINI_API_KEY on server)."}
-    if not check_rate_limit(f"ai-locate:{client_ip}", 20, 60.0):
+    if not check_rate_limit(f"ai-locate:{client_ip}", max_requests=20, window_sec=60.0):
         return 429, {"error": "Too many AI location checks. Please wait a minute and try again."}
 
     body = payload if isinstance(payload, dict) else {}
     bus_number = re.sub(r"[^A-Z0-9_-]", "", str(body.get("busNumber") or "").strip().upper())[:32]
     if not bus_number:
         return 400, {"error": "Valid busNumber is required."}
-    stops = _sanitize_stops(body.get("stops"))
+
+    stops = _clean_stops_list(body.get("stops"))
     if not stops:
         return 400, {"error": "Route stops are required to estimate bus location."}
 
-    current_local_time = sanitize_line(body.get("currentLocalTime") or "", 12)
-    cache_key = f"{bus_number}:{current_local_time}"
+    current_time = sanitize_line(body.get("currentLocalTime") or "", 12)
+    cache_key = f"{bus_number}:{current_time}"
+
     if not body.get("forceRefresh"):
         with _rate_lock:
             cached = _locate_cache.get(cache_key)
-            if cached and (time.monotonic() - cached[0]) < _LOCATE_CACHE_TTL_SEC:
-                return 200, {**cached[1], "cached": True}
+            if cached and (time.monotonic() - cached[0]) < LOCATE_CACHE_SECONDS:
+                reply = dict(cached[1])
+                reply["cached"] = True
+                return 200, reply
 
     bus_context = {
         "busNumber": bus_number,
@@ -350,13 +448,13 @@ def ai_auto_locate(payload, client_ip="unknown"):
         "destination": sanitize_line(body.get("destination") or stops[-1]["name"], 120),
         "departureTime": sanitize_line(body.get("departureTime") or "", 20),
         "tripStatus": sanitize_line(body.get("tripStatus") or "On Time", 40),
-        "totalDistanceKm": _safe_float(body.get("totalDistanceKm")),
+        "totalDistanceKm": to_number(body.get("totalDistanceKm")),
         "destinationEta": sanitize_line(body.get("destinationEta"), 20) if body.get("destinationEta") else None,
         "breakLocation": sanitize_line(body.get("breakLocation"), 120) if body.get("breakLocation") else None,
         "breakTime": sanitize_line(body.get("breakTime"), 20) if body.get("breakTime") else None,
         "staffLocationStatus": sanitize_line(body.get("staffLocationStatus") or "unavailable", 32),
         "lastKnownLocation": body.get("lastKnownLocation") if isinstance(body.get("lastKnownLocation"), dict) else None,
-        "currentLocalTime": current_local_time or utc_now_iso()[11:16],
+        "currentLocalTime": current_time or utc_now_iso()[11:16],
         "stops": stops,
     }
 
@@ -398,32 +496,34 @@ def ai_auto_locate(payload, client_ip="unknown"):
                 },
             },
         )
-        parsed = _extract_interaction_json(interaction)
+        parsed = _read_json_output(interaction)
     except Exception as exc:
-        status, msg = _map_upstream_error(exc, "AI auto-location")
-        return status, {"error": msg}
+        status, message = _map_upstream_error(exc, "AI auto-location")
+        return status, {"error": message}
 
-    active_idx = min(max(0, int(_safe_float(parsed.get("activeStopIndex"), 0) or 0)), len(stops) - 1)
-    next_idx = min(active_idx + 1, len(stops) - 1)
-    coords = clamp_coord_to_corridor(parsed.get("lat"), parsed.get("lng"), stops, active_idx)
-    dist_val = _safe_float(parsed.get("nextStopDistanceKm"))
-    eta_val = _safe_float(parsed.get("nextStopEtaMin"))
-    prog_val = _safe_float(parsed.get("progressPercent"))
+    active_index = int(to_number(parsed.get("activeStopIndex"), 0) or 0)
+    active_index = min(max(0, active_index), len(stops) - 1)
+    next_index = min(active_index + 1, len(stops) - 1)
+    coords = clamp_coord_to_corridor(parsed.get("lat"), parsed.get("lng"), stops, active_index)
+
+    dist_val = to_number(parsed.get("nextStopDistanceKm"))
+    eta_val = to_number(parsed.get("nextStopEtaMin"))
+    progress_val = to_number(parsed.get("progressPercent"))
 
     result = {
         "busNumber": bus_number,
         "lat": coords["lat"],
         "lng": coords["lng"],
         "currentLabel": sanitize_line(
-            parsed.get("currentLabel") or f"AI Estimated: Near {stops[active_idx]['name']}",
+            parsed.get("currentLabel") or f"AI Estimated: Near {stops[active_index]['name']}",
             140,
         ),
-        "activeStopIndex": active_idx,
-        "nextStopName": sanitize_line(parsed.get("nextStopName") or stops[next_idx]["name"], 120),
-        "nextStopDistanceKm": _round_km(dist_val, 0.0, 5000.0) if dist_val is not None else None,
+        "activeStopIndex": active_index,
+        "nextStopName": sanitize_line(parsed.get("nextStopName") or stops[next_index]["name"], 120),
+        "nextStopDistanceKm": round_km(dist_val, 0.0, 5000.0) if dist_val is not None else None,
         "nextStopEtaMin": max(0, min(1440, round(eta_val))) if eta_val is not None else None,
-        "progressPercent": max(0, min(100, round(prog_val))) if prog_val is not None else None,
-        "confidence": parsed.get("confidence") if parsed.get("confidence") in ("high", "medium", "low") else "medium",
+        "progressPercent": max(0, min(100, round(progress_val))) if progress_val is not None else None,
+        "confidence": pick_confidence(parsed.get("confidence")),
         "reasoning": sanitize_line(parsed.get("reasoning") or "", 300),
         "model": AI_MODEL,
         "estimatedAt": utc_now_iso(),
@@ -431,20 +531,21 @@ def ai_auto_locate(payload, client_ip="unknown"):
 
     with _rate_lock:
         if len(_locate_cache) > 200:
-            cutoff = time.monotonic() - _LOCATE_CACHE_TTL_SEC
-            for k in [k for k, (ts, _) in _locate_cache.items() if ts < cutoff]:
-                _locate_cache.pop(k, None)
+            cutoff = time.monotonic() - LOCATE_CACHE_SECONDS
+            old_keys = [key for key, (saved_at, _) in _locate_cache.items() if saved_at < cutoff]
+            for old_key in old_keys:
+                _locate_cache.pop(old_key, None)
         _locate_cache[cache_key] = (time.monotonic(), result)
 
     return 200, result
 
 
 def ai_check_route(payload, client_ip="unknown"):
-    """Admin-only AI auditor checking route order and road distance accuracy."""
-    client, _ = _get_gemini_client()
+    """Admin-only AI check to verify stop order and total distance (km)."""
+    client = _get_gemini_client()
     if client is None:
         return 503, {"error": "AI route checker is not configured yet (missing GEMINI_API_KEY on server)."}
-    if not check_rate_limit(f"ai-route-check:{client_ip}", 20, 60.0):
+    if not check_rate_limit(f"ai-route-check:{client_ip}", max_requests=20, window_sec=60.0):
         return 429, {"error": "Too many AI route checks. Please wait a minute and try again."}
 
     body = payload if isinstance(payload, dict) else {}
@@ -454,24 +555,26 @@ def ai_check_route(payload, client_ip="unknown"):
         return 400, {"error": "Starting point (origin) and destination are required."}
 
     route_name = sanitize_line(body.get("routeName") or f"{origin} – {destination}", 160)
-    dist_raw = _safe_float(body.get("distanceKm"), 0.0)
-    entered_distance_km = _round_km(dist_raw) if dist_raw is not None and dist_raw >= 0 else 0.0
-    stops = [
-        {
-            "order": idx + 1,
-            "name": st["name"],
-            "distanceKm": st["distanceKm"],
-            "eta": st["eta"] or None,
-        }
-        for idx, st in enumerate(_sanitize_stops(body.get("stops")))
-    ]
+    raw_dist = to_number(body.get("distanceKm"), 0.0)
+    entered_distance_km = round_km(raw_dist) if raw_dist is not None and raw_dist >= 0 else 0.0
+
+    stops_for_prompt = []
+    for idx, stop in enumerate(_clean_stops_list(body.get("stops"))):
+        stops_for_prompt.append(
+            {
+                "order": idx + 1,
+                "name": stop["name"],
+                "distanceKm": stop["distanceKm"],
+                "eta": stop["eta"] or None,
+            }
+        )
 
     audit_payload = {
         "routeName": route_name,
         "origin": origin,
         "destination": destination,
         "enteredDistanceKm": entered_distance_km,
-        "stops": stops,
+        "stops": stops_for_prompt,
     }
 
     system_instruction = (
@@ -511,28 +614,38 @@ def ai_check_route(payload, client_ip="unknown"):
                 },
             },
         )
-        parsed = _extract_interaction_json(interaction)
+        parsed = _read_json_output(interaction)
     except Exception as exc:
-        status, msg = _map_upstream_error(exc, "AI route checker")
-        return status, {"error": msg}
+        status, message = _map_upstream_error(exc, "AI route checker")
+        return status, {"error": message}
 
-    est_raw = _safe_float(parsed.get("estimatedDistanceKm"))
-    estimated_distance_km = _round_km(est_raw) if est_raw is not None and est_raw >= 0 else None
+    est_raw = to_number(parsed.get("estimatedDistanceKm"))
+    estimated_distance_km = round_km(est_raw) if est_raw is not None and est_raw >= 0 else None
     difference_km = (
         round(entered_distance_km - estimated_distance_km, 1)
         if estimated_distance_km is not None
         else None
     )
-    issues = [
-        sanitize_line(x, 220)
-        for x in (parsed.get("issues") if isinstance(parsed.get("issues"), list) else [])[:15]
-        if sanitize_line(x, 220)
-    ]
-    suggested = [
-        sanitize_line(x, 160)
-        for x in (parsed.get("suggestedStopsOrder") if isinstance(parsed.get("suggestedStopsOrder"), list) else [])[:50]
-        if sanitize_line(x, 160)
-    ]
+
+    verdict = parsed.get("verdict")
+    if verdict not in ("correct", "warning", "wrong"):
+        verdict = "warning"
+
+    issues = []
+    raw_issues = parsed.get("issues")
+    if isinstance(raw_issues, list):
+        for item in raw_issues[:15]:
+            clean_item = sanitize_line(item, 220)
+            if clean_item:
+                issues.append(clean_item)
+
+    suggested_order = []
+    raw_suggested = parsed.get("suggestedStopsOrder")
+    if isinstance(raw_suggested, list):
+        for item in raw_suggested[:50]:
+            clean_stop = sanitize_line(item, 160)
+            if clean_stop:
+                suggested_order.append(clean_stop)
 
     return 200, {
         "routeName": route_name,
@@ -541,24 +654,24 @@ def ai_check_route(payload, client_ip="unknown"):
         "enteredDistanceKm": entered_distance_km,
         "estimatedDistanceKm": estimated_distance_km,
         "differenceKm": difference_km,
-        "verdict": parsed.get("verdict") if parsed.get("verdict") in ("correct", "warning", "wrong") else "warning",
+        "verdict": verdict,
         "routeCorrect": bool(parsed.get("routeCorrect")),
         "distanceCorrect": bool(parsed.get("distanceCorrect")),
-        "confidence": parsed.get("confidence") if parsed.get("confidence") in ("high", "medium", "low") else "medium",
+        "confidence": pick_confidence(parsed.get("confidence")),
         "summary": sanitize_line(parsed.get("summary") or "AI route check completed.", 580),
         "issues": issues,
-        "suggestedStopsOrder": suggested,
+        "suggestedStopsOrder": suggested_order,
         "model": AI_MODEL,
         "checkedAt": utc_now_iso(),
     }
 
 
 def ai_rearrange_route(payload, client_ip="unknown"):
-    """Admin-only AI optimizer rearranging stops and fixing cumulative road distances."""
-    client, _ = _get_gemini_client()
+    """Admin-only AI helper to reorder stops and update road distances (km)."""
+    client = _get_gemini_client()
     if client is None:
         return 503, {"error": "AI route arranger is not configured yet (missing GEMINI_API_KEY on server)."}
-    if not check_rate_limit(f"ai-route-rearrange:{client_ip}", 20, 60.0):
+    if not check_rate_limit(f"ai-route-rearrange:{client_ip}", max_requests=20, window_sec=60.0):
         return 429, {"error": "Too many AI route rearrangements. Please wait a minute and try again."}
 
     body = payload if isinstance(payload, dict) else {}
@@ -568,29 +681,33 @@ def ai_rearrange_route(payload, client_ip="unknown"):
         return 400, {"error": "Starting point (origin) and destination are required."}
 
     route_name = sanitize_line(body.get("routeName") or f"{origin} – {destination}", 160)
-    dist_raw = _safe_float(body.get("distanceKm"), 0.0)
-    previous_distance_km = _round_km(dist_raw) if dist_raw is not None and dist_raw >= 0 else 0.0
+    raw_dist = to_number(body.get("distanceKm"), 0.0)
+    previous_distance_km = round_km(raw_dist) if raw_dist is not None and raw_dist >= 0 else 0.0
     departure_time = sanitize_line(body.get("departureTime") or "08:00", 24) or "08:00"
 
     normalized_inputs, intermediates = normalize_stops_for_rearrange(
         origin, destination, body.get("stops")
     )
+
+    stops_for_prompt = []
+    for idx, stop in enumerate(intermediates):
+        stops_for_prompt.append(
+            {
+                "originalIndex": stop["index"],
+                "currentPosition": idx + 1,
+                "name": stop["name"],
+                "currentDistanceKm": stop["distanceKm"],
+                "currentEta": stop["eta"] or None,
+            }
+        )
+
     input_payload = {
         "routeName": route_name,
         "origin": origin,
         "destination": destination,
         "enteredTotalDistanceKm": previous_distance_km,
         "departureTime": departure_time,
-        "intermediateStops": [
-            {
-                "originalIndex": st["index"],
-                "currentPosition": idx + 1,
-                "name": st["name"],
-                "currentDistanceKm": st["distanceKm"],
-                "currentEta": st["eta"] or None,
-            }
-            for idx, st in enumerate(intermediates)
-        ],
+        "intermediateStops": stops_for_prompt,
     }
 
     system_instruction = (
@@ -641,12 +758,12 @@ def ai_rearrange_route(payload, client_ip="unknown"):
                 },
             },
         )
-        parsed = _extract_interaction_json(interaction)
+        parsed = _read_json_output(interaction)
     except Exception as exc:
-        status, msg = _map_upstream_error(exc, "AI route arranger")
-        return status, {"error": msg}
+        status, message = _map_upstream_error(exc, "AI route arranger")
+        return status, {"error": message}
 
-    return 200, build_rearranged_response(
+    result = build_rearranged_response(
         origin=origin,
         destination=destination,
         route_name=route_name,
@@ -656,3 +773,4 @@ def ai_rearrange_route(payload, client_ip="unknown"):
         intermediates=intermediates,
         parsed=parsed,
     )
+    return 200, result

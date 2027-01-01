@@ -27,6 +27,34 @@ import {
 } from './routes.js';
 import { renderAdminShell, wireShellControls } from './shared.js';
 
+/* ---------------------------------------------------------------------------
+ * 1. Small Readable Helpers
+ * --------------------------------------------------------------------------- */
+
+function getAuditToastType(verdict) {
+  if (verdict === 'correct') return 'success';
+  if (verdict === 'wrong') return 'danger';
+  return 'warning';
+}
+
+function buildBusRouteMetaText(bus, routes) {
+  const assignedRoute = routes.find((r) => r.id === bus.routeId);
+  const parts = [];
+  if (assignedRoute) {
+    const stopCount = Array.isArray(assignedRoute.stops) ? assignedRoute.stops.length : 0;
+    const midCount = Math.max(0, stopCount - 2);
+    const stopLabel = midCount === 1 ? 'stop' : 'stops';
+    parts.push(`${midCount} intermediate ${stopLabel}`);
+  }
+  if (bus.platformBay) parts.push(bus.platformBay);
+  if (bus.frequencyNote) parts.push(bus.frequencyNote);
+  return parts.join(' · ');
+}
+
+/* ---------------------------------------------------------------------------
+ * 2. Add / Edit Bus Form Modal
+ * --------------------------------------------------------------------------- */
+
 export function openBusFormModal(bus, refreshFn) {
   const s = getState();
   const isEdit = Boolean(bus);
@@ -356,7 +384,7 @@ export function openBusFormModal(bus, refreshFn) {
           showToast({
             title: `AI Audit: ${audit.verdict.toUpperCase()}`,
             message: audit.summary,
-            type: audit.verdict === 'correct' ? 'success' : audit.verdict === 'wrong' ? 'danger' : 'warning',
+            type: getAuditToastType(audit.verdict),
           });
         } catch (err) {
           showToast({ title: 'AI check failed', message: err.message, type: 'danger' });
@@ -518,6 +546,10 @@ export function openBusFormModal(bus, refreshFn) {
   });
 }
 
+/* ---------------------------------------------------------------------------
+ * 3. Bus Details Modal (Read-Only View)
+ * --------------------------------------------------------------------------- */
+
 export function openBusViewModal(bus) {
   const s = getState();
   const route = s.routes.find((r) => r.id === bus.routeId);
@@ -558,6 +590,10 @@ export function openBusViewModal(bus) {
     footerButtons: [{ label: 'Close', variant: 'btn--secondary' }],
   });
 }
+
+/* ---------------------------------------------------------------------------
+ * 4. Main Buses List Page
+ * --------------------------------------------------------------------------- */
 
 export function renderBusesPage(root, navigate) {
   let query = '';
@@ -648,18 +684,11 @@ export function renderBusesPage(root, navigate) {
                               <span>${escapeHtml(b.origin)} → ${escapeHtml(b.destination)}</span>
                               ${b.routeId ? renderAiAuditBadge(getRouteAuditSync(b.routeId)) : ''}
                             </div>
-                            ${(() => {
-                              const r = s.routes.find((x) => x.id === b.routeId);
-                              const midCount = r?.stops?.length ? Math.max(0, r.stops.length - 2) : 0;
-                              const parts = [
-                                r ? `${midCount} intermediate stop${midCount === 1 ? '' : 's'}` : '',
-                                b.platformBay,
-                                b.frequencyNote,
-                              ].filter(Boolean);
-                              return parts.length
-                                ? `<div class="text-xs text-muted">${escapeHtml(parts.join(' · '))}</div>`
-                                : '';
-                            })()}
+                            ${
+                              buildBusRouteMetaText(b, s.routes)
+                                ? `<div class="text-xs text-muted">${escapeHtml(buildBusRouteMetaText(b, s.routes))}</div>`
+                                : ''
+                            }
                           </td>
                           <td class="tabular">${escapeHtml(b.departureTime)}</td>
                           <td>${escapeHtml(driverName(b.driverId))}</td>

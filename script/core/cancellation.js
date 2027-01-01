@@ -209,13 +209,20 @@ export function renderRefundPolicyTableHtml(activeTierId = null) {
   `;
 }
 
+function getRefundBadgeClass(refundPercent) {
+  if (refundPercent === 100) return 'badge--success';
+  if (refundPercent > 0) return 'badge--warning';
+  return 'badge--danger';
+}
+
 export function renderRefundBreakdownHtml(calc, { compact = false } = {}) {
   const refundColor = calc.refundAmount > 0 ? 'var(--color-success)' : 'var(--color-danger)';
+  const badgeCls = getRefundBadgeClass(calc.refundPercent);
   return `
     <div class="card card--compact stack-sm" style="background:var(--color-surface-alt, #f8fafc); border-color:${calc.refundAmount > 0 ? '#bfe0cd' : '#f1c6c6'};">
       <div class="row-between" style="flex-wrap:wrap; gap:6px;">
         <span class="text-xs font-semibold" style="color:var(--color-navy);">Refund Calculation</span>
-        <span class="badge ${calc.refundPercent === 100 ? 'badge--success' : calc.refundPercent > 0 ? 'badge--warning' : 'badge--danger'}">
+        <span class="badge ${badgeCls}">
           ${calc.refundPercent}% Return
         </span>
       </div>

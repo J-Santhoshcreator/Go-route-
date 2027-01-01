@@ -68,6 +68,7 @@
     <div id="offline-banner" class="offline-banner" role="status" aria-live="polite" hidden></div>
     <div id="app">
       <div class="p-shell">
+        <!-- 1. Top navigation header -->
         <header class="p-header">
           <div class="p-header__inner">
             <a class="brand" href="#/">
@@ -90,6 +91,7 @@
           </div>
         </header>
 
+        <!-- 2. Main page content (replaced dynamically by script/main.js) -->
         <main id="app-main" class="p-main p-main--no-bnav">
           <section class="p-lookup-wrap" aria-label="Find your bus">
             <article class="p-lookup-hero">
@@ -149,6 +151,7 @@
           </section>
         </main>
 
+        <!-- 3. Bottom footer with Feedback, Contact, and developer credit -->
         <footer class="p-footer">
           <div class="p-footer__inner">
             <span class="p-footer__credit">Developed by <strong class="p-footer__developer">Santhosh J</strong></span>
@@ -160,6 +163,7 @@
         </footer>
       </div>
     </div>
+    <!-- 4. Popups (modals), notification toasts, and loading overlay -->
     <div id="modal-root" aria-live="polite"></div>
     <div id="toast-root" class="toast-region" aria-live="polite" aria-atomic="true"></div>
     <div id="fullscreen-loader" class="fullscreen-loader" role="alert" aria-busy="true" hidden>
@@ -169,6 +173,7 @@
       </div>
     </div>
 
+    <!-- 5. Main JavaScript entry point -->
     <script type="module" src="/script/main.js"></script>
   </body>
 </html>

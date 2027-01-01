@@ -173,11 +173,42 @@ export function renderBookingsPage(root, navigate) {
                         const refundAmt = hasRefundMeta ? Number(bk.refundAmount) : 0;
                         const refundPct = Number(bk.refundPercent ?? 0);
                         const feeAmt = Number(bk.cancellationFee ?? 0);
-                        const rBadge = formatRefundStatusBadge(
-                          bk.refundStatus || (isCancelled ? (refundAmt > 0 ? 'Pending' : 'No Refund') : 'None')
-                        );
+
+                        let refundStatusKey = bk.refundStatus;
+                        if (!refundStatusKey) {
+                          if (isCancelled) {
+                            refundStatusKey = refundAmt > 0 ? 'Pending' : 'No Refund';
+                          } else {
+                            refundStatusKey = 'None';
+                          }
+                        }
+                        const rBadge = formatRefundStatusBadge(refundStatusKey);
                         const canMarkRefunded =
                           isCancelled && refundAmt > 0 && (bk.refundStatus || 'Pending') === 'Pending';
+
+                        let fareSubHtml = '';
+                        if (isCancelled && hasRefundMeta) {
+                          const returnColor = refundAmt > 0 ? 'var(--color-success)' : 'var(--color-danger)';
+                          fareSubHtml = `<div class="text-xs" style="color:${returnColor};">
+                            Return: ₹${refundAmt.toLocaleString('en-IN')} (${refundPct}%) · Fee: ₹${feeAmt.toLocaleString('en-IN')}
+                          </div>`;
+                        } else if (bk.paymentProvider) {
+                          fareSubHtml = `<div class="text-xs text-muted">${escapeHtml(String(bk.paymentProvider).toUpperCase())} · ${escapeHtml(bk.paymentStatus || 'Paid')}</div>`;
+                        }
+
+                        let cancelledByHtml = '';
+                        if (isCancelled && bk.cancelledBy) {
+                          const who = bk.cancelledBy === 'admin' ? 'Admin' : 'Passenger';
+                          const when = bk.cancelledAt ? ` · ${escapeHtml(formatDateTime(bk.cancelledAt))}` : '';
+                          cancelledByHtml = `<span class="text-xs text-muted">by ${escapeHtml(who)}${when}</span>`;
+                        }
+
+                        let rowActionHtml = '<span class="text-xs text-muted">Released</span>';
+                        if (!isCancelled) {
+                          rowActionHtml = `<button type="button" class="btn btn--danger-outline btn--sm" data-cancel-bkg="${escapeHtml(bk.bookingId)}">Cancel &amp; Refund</button>`;
+                        } else if (canMarkRefunded) {
+                          rowActionHtml = `<button type="button" class="btn btn--primary btn--sm" data-mark-refunded="${escapeHtml(bk.bookingId)}">Mark Refunded</button>`;
+                        }
 
                         return `
                         <tr>
@@ -196,41 +227,19 @@ export function renderBookingsPage(root, navigate) {
                           </td>
                           <td class="tabular">
                             <div class="font-semibold">₹${escapeHtml(bk.totalFare ?? 0)}</div>
-                            ${
-                              isCancelled && hasRefundMeta
-                                ? `<div class="text-xs" style="color:${refundAmt > 0 ? 'var(--color-success)' : 'var(--color-danger)'};">
-                                    Return: ₹${refundAmt.toLocaleString('en-IN')} (${refundPct}%) · Fee: ₹${feeAmt.toLocaleString('en-IN')}
-                                  </div>`
-                                : bk.paymentProvider
-                                  ? `<div class="text-xs text-muted">${escapeHtml(String(bk.paymentProvider).toUpperCase())} · ${escapeHtml(bk.paymentStatus || 'Paid')}</div>`
-                                  : ''
-                            }
+                            ${fareSubHtml}
                           </td>
                           <td>
                             <div class="stack-xs" style="gap:4px;">
                               <span class="badge ${isCancelled ? 'badge--danger' : 'badge--success'}">${escapeHtml(bk.status || 'Confirmed')}</span>
-                              ${
-                                isCancelled
-                                  ? `<span class="badge ${rBadge.cls}">${escapeHtml(rBadge.label)}</span>`
-                                  : ''
-                              }
-                              ${
-                                isCancelled && bk.cancelledBy
-                                  ? `<span class="text-xs text-muted">by ${escapeHtml(bk.cancelledBy === 'admin' ? 'Admin' : 'Passenger')}${bk.cancelledAt ? ` · ${escapeHtml(formatDateTime(bk.cancelledAt))}` : ''}</span>`
-                                  : ''
-                              }
+                              ${isCancelled ? `<span class="badge ${rBadge.cls}">${escapeHtml(rBadge.label)}</span>` : ''}
+                              ${cancelledByHtml}
                             </div>
                           </td>
                           <td>
                             <div class="table__actions">
                               <button type="button" class="btn btn--secondary btn--sm" data-edit-bkg="${escapeHtml(bk.bookingId)}">Edit Ticket</button>
-                              ${
-                                !isCancelled
-                                  ? `<button type="button" class="btn btn--danger-outline btn--sm" data-cancel-bkg="${escapeHtml(bk.bookingId)}">Cancel &amp; Refund</button>`
-                                  : canMarkRefunded
-                                    ? `<button type="button" class="btn btn--primary btn--sm" data-mark-refunded="${escapeHtml(bk.bookingId)}">Mark Refunded</button>`
-                                    : '<span class="text-xs text-muted">Released</span>'
-                              }
+                              ${rowActionHtml}
                             </div>
                           </td>
                         </tr>`;

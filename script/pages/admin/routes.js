@@ -15,6 +15,10 @@ import { openModal, setButtonLoading, showConfirmModal, showToast } from '../../
 import { escapeHtml, formatDateTime } from '../../core/utils.js';
 import { renderAdminShell, wireShellControls } from './shared.js';
 
+/* ---------------------------------------------------------------------------
+ * 1. AI Audit & Rearrange Display Helpers
+ * --------------------------------------------------------------------------- */
+
 function auditBadgeMeta(verdict) {
   if (verdict === 'correct') {
     return { label: 'AI: Correct', cls: 'badge--success' };
@@ -23,6 +27,22 @@ function auditBadgeMeta(verdict) {
     return { label: 'AI: Wrong', cls: 'badge--danger' };
   }
   return { label: 'AI: Review', cls: 'badge--warning' };
+}
+
+function getAuditToastType(verdict) {
+  if (verdict === 'correct') return 'success';
+  if (verdict === 'wrong') return 'danger';
+  return 'warning';
+}
+
+function getAuditCardColors(verdict) {
+  if (verdict === 'wrong') {
+    return { border: '#e6b7b7', background: '#fdf6f6' };
+  }
+  if (verdict === 'warning') {
+    return { border: '#ebd29b', background: '#fffbf0' };
+  }
+  return { border: '#b7dec7', background: '#f4fbf7' };
 }
 
 export function renderAiAuditBadge(audit) {
@@ -34,19 +54,22 @@ export function renderAiAuditBadge(audit) {
 export function renderAiAuditCard(audit) {
   if (!audit) return '';
   const meta = auditBadgeMeta(audit.verdict);
+  const colors = getAuditCardColors(audit.verdict);
   const diffText =
     audit.differenceKm != null
       ? `${audit.differenceKm > 0 ? '+' : ''}${audit.differenceKm} km`
       : '—';
+  const checkedWhen = audit.checkedAt ? formatDateTime(audit.checkedAt) : '';
+
   return `
-    <div class="card card--compact stack-sm" style="border-color:${audit.verdict === 'wrong' ? '#e6b7b7' : audit.verdict === 'warning' ? '#ebd29b' : '#b7dec7'}; background:${audit.verdict === 'wrong' ? '#fdf6f6' : audit.verdict === 'warning' ? '#fffbf0' : '#f4fbf7'};">
+    <div class="card card--compact stack-sm" style="border-color:${colors.border}; background:${colors.background};">
       <div class="row-between" style="flex-wrap:wrap; gap:8px;">
         <div class="row-wrap">
           <span class="badge ${meta.cls}">${escapeHtml(meta.label)}</span>
           <span class="badge badge--neutral">Admin Only · Hidden from Passengers</span>
         </div>
         <span class="text-xs text-muted tabular">
-          ${escapeHtml(audit.checkedAt ? formatDateTime(audit.checkedAt) : '')}
+          ${escapeHtml(checkedWhen)}
         </span>
       </div>
       <p class="text-sm">${escapeHtml(audit.summary || '')}</p>
@@ -230,6 +253,10 @@ export function openAiAuditReportModal(audit, refreshFn = null) {
     footerButtons,
   });
 }
+
+/* ---------------------------------------------------------------------------
+ * 2. Stop Splitting & Reusable Intermediate Stops Editor
+ * --------------------------------------------------------------------------- */
 
 export const MAX_ROUTE_STOPS = 50;
 const MAX_INTERMEDIATE_STOPS = MAX_ROUTE_STOPS - 2;
@@ -462,6 +489,10 @@ export function mountIntermediateStopsEditor({
   return { rerender: render };
 }
 
+/* ---------------------------------------------------------------------------
+ * 3. Add / Edit Route Form Modal
+ * --------------------------------------------------------------------------- */
+
 export function openRouteFormModal(route, refreshFn) {
   const isEdit = Boolean(route);
   const { startStop: initStart, middleStops: initialMid, endStop: initEnd } = splitRouteStops(route);
@@ -620,7 +651,7 @@ export function openRouteFormModal(route, refreshFn) {
           showToast({
             title: `AI Audit: ${audit.verdict.toUpperCase()}`,
             message: audit.summary,
-            type: audit.verdict === 'correct' ? 'success' : audit.verdict === 'wrong' ? 'danger' : 'warning',
+            type: getAuditToastType(audit.verdict),
           });
         } catch (err) {
           showToast({ title: 'AI check failed', message: err.message, type: 'danger' });
@@ -936,7 +967,7 @@ export function openStopsModal(route, refreshFn) {
             showToast({
               title: `AI Audit: ${audit.verdict.toUpperCase()}`,
               message: audit.summary,
-              type: audit.verdict === 'correct' ? 'success' : audit.verdict === 'wrong' ? 'danger' : 'warning',
+              type: getAuditToastType(audit.verdict),
             });
           } catch (err) {
             showToast({ title: 'AI check failed', message: err.message, type: 'danger' });
@@ -1104,7 +1135,7 @@ export function renderRoutesPage(root, navigate) {
           showToast({
             title: `AI Audit: ${audit.verdict.toUpperCase()}`,
             message: audit.summary,
-            type: audit.verdict === 'correct' ? 'success' : audit.verdict === 'wrong' ? 'danger' : 'warning',
+            type: getAuditToastType(audit.verdict),
           });
           draw();
           openAiAuditReportModal(audit, draw);
