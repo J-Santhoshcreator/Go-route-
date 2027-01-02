@@ -159,7 +159,10 @@ export function openAiRearrangePreviewModal({ route, result, onApply }) {
           .map(
             (st, idx) => `
             <div class="row-between" style="padding:6px 8px; border-bottom:1px solid var(--color-border); gap:8px;">
-              <span class="text-xs"><strong>${idx + 1}.</strong> ${escapeHtml(st.name || '')}</span>
+              <span class="text-xs">
+                <strong>${idx + 1}.</strong> ${escapeHtml(st.name || '')}
+                ${st.isBreakStop ? `<span class="badge badge--warning" style="margin-left:6px;">Break / Restroom · ${escapeHtml(sanitizeBreakDurationMin(st.breakDurationMin, 15))} min</span>` : ''}
+              </span>
               <span class="text-xs text-muted tabular">${st.distanceKm != null ? `${escapeHtml(st.distanceKm)} km` : '—'}${st.eta ? ` · ${escapeHtml(st.eta)}` : ''}</span>
             </div>`
           )
@@ -268,6 +271,21 @@ function sanitizeDistanceKm(raw) {
   return Math.min(20000, Math.round(num * 10) / 10);
 }
 
+export function sanitizeBreakDurationMin(raw, fallback = 15) {
+  if (raw === '' || raw === null || raw === undefined) return fallback;
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < 1) return fallback;
+  return Math.min(180, Math.round(num));
+}
+
+export function formatBreakSummary(stops) {
+  const breaks = (Array.isArray(stops) ? stops : []).filter((st) => st?.isBreakStop);
+  if (!breaks.length) return '';
+  return breaks
+    .map((st) => `${st.name} (${sanitizeBreakDurationMin(st.breakDurationMin, 15)} min)`)
+    .join(', ');
+}
+
 export function splitRouteStops(route) {
   const stops = Array.isArray(route?.stops) ? structuredClone(route.stops) : [];
   if (stops.length === 0) {
@@ -307,14 +325,19 @@ export function buildRouteStopsFromIntermediate({
   const cleanedMiddle = (middleStops || [])
     .filter((st) => String(st?.name || '').trim().length > 0)
     .slice(0, MAX_INTERMEDIATE_STOPS)
-    .map((st, idx) => ({
-      ...st,
-      id: st.id || `st-${Date.now()}-${idx + 1}`,
-      name: String(st.name).trim().slice(0, 160),
-      eta: String(st.eta || '').trim() || 'TBD',
-      state: st.state || 'upcoming',
-      distanceKm: sanitizeDistanceKm(st.distanceKm),
-    }));
+    .map((st, idx) => {
+      const isBreak = Boolean(st.isBreakStop);
+      return {
+        ...st,
+        id: st.id || `st-${Date.now()}-${idx + 1}`,
+        name: String(st.name).trim().slice(0, 160),
+        eta: String(st.eta || '').trim() || 'TBD',
+        state: st.state || 'upcoming',
+        distanceKm: sanitizeDistanceKm(st.distanceKm),
+        isBreakStop: isBreak,
+        breakDurationMin: isBreak ? sanitizeBreakDurationMin(st.breakDurationMin, 15) : null,
+      };
+    });
 
   const last = {
     ...(endStop || {}),
@@ -357,20 +380,35 @@ export function mountIntermediateStopsEditor({
         ${
           stops.length
             ? stops
-                .map(
-                  (st, idx) => `
-                  <div class="stop-editor-row stop-editor-row--detailed">
-                    <span class="stop-editor-row__order">${idx + 2}</span>
-                    <input class="input" data-mid-name="${idx}" maxlength="160" value="${escapeHtml(st.name || '')}" placeholder="Stop name" aria-label="Intermediate stop name ${idx + 1}" />
-                    <input class="input tabular" type="number" min="0" max="20000" step="0.1" data-mid-dist="${idx}" value="${escapeHtml(st.distanceKm ?? '')}" placeholder="km" aria-label="Stop distance km ${idx + 1}" />
-                    <input class="input tabular" data-mid-eta="${idx}" value="${escapeHtml(st.eta || '')}" placeholder="ETA" aria-label="Stop ETA ${idx + 1}" />
-                    <div class="table__actions">
-                      <button type="button" class="btn btn--ghost btn--sm" data-mid-up="${idx}" ${idx === 0 ? 'disabled' : ''} aria-label="Move stop up">${icons.arrowUp(14)}</button>
-                      <button type="button" class="btn btn--ghost btn--sm" data-mid-down="${idx}" ${idx === stops.length - 1 ? 'disabled' : ''} aria-label="Move stop down">${icons.arrowDown(14)}</button>
-                      <button type="button" class="btn btn--ghost btn--sm" style="color:var(--color-danger);" data-mid-del="${idx}" aria-label="Remove stop">${icons.trash(14)}</button>
+                .map((st, idx) => {
+                  const isBreak = Boolean(st.isBreakStop);
+                  const stayMin = isBreak ? sanitizeBreakDurationMin(st.breakDurationMin, 15) : 15;
+                  return `
+                  <div class="stop-editor-item ${isBreak ? 'is-break-stop' : ''}">
+                    <div class="stop-editor-row stop-editor-row--detailed">
+                      <span class="stop-editor-row__order">${idx + 2}</span>
+                      <input class="input" data-mid-name="${idx}" maxlength="160" value="${escapeHtml(st.name || '')}" placeholder="Stop name" aria-label="Intermediate stop name ${idx + 1}" />
+                      <input class="input tabular" type="number" min="0" max="20000" step="0.1" data-mid-dist="${idx}" value="${escapeHtml(st.distanceKm ?? '')}" placeholder="km" aria-label="Stop distance km ${idx + 1}" />
+                      <input class="input tabular" data-mid-eta="${idx}" value="${escapeHtml(st.eta || '')}" placeholder="ETA" aria-label="Stop ETA ${idx + 1}" />
+                      <div class="table__actions">
+                        <button type="button" class="btn btn--ghost btn--sm" data-mid-up="${idx}" ${idx === 0 ? 'disabled' : ''} aria-label="Move stop up">${icons.arrowUp(14)}</button>
+                        <button type="button" class="btn btn--ghost btn--sm" data-mid-down="${idx}" ${idx === stops.length - 1 ? 'disabled' : ''} aria-label="Move stop down">${icons.arrowDown(14)}</button>
+                        <button type="button" class="btn btn--ghost btn--sm" style="color:var(--color-danger);" data-mid-del="${idx}" aria-label="Remove stop">${icons.trash(14)}</button>
+                      </div>
                     </div>
-                  </div>`
-                )
+                    <div class="stop-editor-break">
+                      <label class="stop-break-toggle">
+                        <input type="checkbox" data-mid-break="${idx}" ${isBreak ? 'checked' : ''} />
+                        <span>Break / Restroom stop</span>
+                      </label>
+                      <div class="stop-break-duration" data-mid-break-wrap="${idx}" ${isBreak ? '' : 'hidden'}>
+                        <label class="text-xs text-muted" for="mid-break-min-${idx}">Stay time:</label>
+                        <input id="mid-break-min-${idx}" class="input input--sm tabular stop-break-input" type="number" min="1" max="180" step="1" data-mid-break-min="${idx}" value="${escapeHtml(stayMin)}" aria-label="Break stay time in minutes for stop ${idx + 1}" />
+                        <span class="text-xs text-muted">min</span>
+                      </div>
+                    </div>
+                  </div>`;
+                })
                 .join('')
             : `<p class="text-xs text-muted" style="padding:4px 8px;">No intermediate stops added yet. Add stops below to appear between Start and Destination.</p>`
         }
@@ -386,11 +424,24 @@ export function mountIntermediateStopsEditor({
         </div>
       </div>
 
-      <div class="row-wrap" style="padding-top:8px; border-top:1px solid var(--color-border);">
-        <input id="mid-new-name" class="input" style="flex:1; min-width:160px;" maxlength="160" placeholder="Add stop between start & destination..." ${atLimit ? 'disabled' : ''} />
-        <input id="mid-new-dist" class="input tabular" type="number" min="0" max="20000" step="0.1" style="width:92px;" placeholder="km" ${atLimit ? 'disabled' : ''} />
-        <input id="mid-new-eta" class="input tabular" style="width:96px;" placeholder="ETA 09:15" ${atLimit ? 'disabled' : ''} />
-        <button type="button" id="mid-add-btn" class="btn btn--secondary btn--sm" ${atLimit ? 'disabled' : ''}>${icons.plus(14)}<span>Add Stop</span></button>
+      <div class="stack-xs" style="padding-top:8px; border-top:1px solid var(--color-border);">
+        <div class="row-wrap">
+          <input id="mid-new-name" class="input" style="flex:1; min-width:160px;" maxlength="160" placeholder="Add stop between start & destination..." ${atLimit ? 'disabled' : ''} />
+          <input id="mid-new-dist" class="input tabular" type="number" min="0" max="20000" step="0.1" style="width:92px;" placeholder="km" ${atLimit ? 'disabled' : ''} />
+          <input id="mid-new-eta" class="input tabular" style="width:96px;" placeholder="ETA 09:15" ${atLimit ? 'disabled' : ''} />
+          <button type="button" id="mid-add-btn" class="btn btn--secondary btn--sm" ${atLimit ? 'disabled' : ''}>${icons.plus(14)}<span>Add Stop</span></button>
+        </div>
+        <div class="stop-editor-break stop-editor-break--new">
+          <label class="stop-break-toggle">
+            <input type="checkbox" id="mid-new-break" ${atLimit ? 'disabled' : ''} />
+            <span>Mark as Break / Restroom stop</span>
+          </label>
+          <div class="stop-break-duration" id="mid-new-break-wrap" hidden>
+            <label class="text-xs text-muted" for="mid-new-break-min">Stay time:</label>
+            <input id="mid-new-break-min" class="input input--sm tabular stop-break-input" type="number" min="1" max="180" step="1" value="15" ${atLimit ? 'disabled' : ''} />
+            <span class="text-xs text-muted">min</span>
+          </div>
+        </div>
       </div>
       ${atLimit ? `<p class="text-xs text-muted">Maximum of ${MAX_INTERMEDIATE_STOPS} intermediate stops reached (${MAX_ROUTE_STOPS} total including start & destination).</p>` : ''}
     `;
@@ -415,6 +466,31 @@ export function mountIntermediateStopsEditor({
       inp.addEventListener('input', () => {
         const next = getStops();
         next[Number(inp.dataset.midEta)].eta = inp.value;
+        setStops(next);
+        onChange(next);
+      });
+    });
+    container.querySelectorAll('[data-mid-break]').forEach((chk) => {
+      chk.addEventListener('change', () => {
+        const idx = Number(chk.dataset.midBreak);
+        const next = getStops();
+        const isBreak = Boolean(chk.checked);
+        next[idx].isBreakStop = isBreak;
+        next[idx].breakDurationMin = isBreak
+          ? sanitizeBreakDurationMin(next[idx].breakDurationMin, 15)
+          : null;
+        setStops(next);
+        onChange(next);
+        const wrap = container.querySelector(`[data-mid-break-wrap="${idx}"]`);
+        if (wrap) wrap.hidden = !isBreak;
+        chk.closest('.stop-editor-item')?.classList.toggle('is-break-stop', isBreak);
+      });
+    });
+    container.querySelectorAll('[data-mid-break-min]').forEach((inp) => {
+      inp.addEventListener('input', () => {
+        const idx = Number(inp.dataset.midBreakMin);
+        const next = getStops();
+        next[idx].breakDurationMin = sanitizeBreakDurationMin(inp.value, 15);
         setStops(next);
         onChange(next);
       });
@@ -449,10 +525,18 @@ export function mountIntermediateStopsEditor({
       });
     });
 
+    const newBreakChk = container.querySelector('#mid-new-break');
+    const newBreakWrap = container.querySelector('#mid-new-break-wrap');
+    newBreakChk?.addEventListener('change', () => {
+      if (newBreakWrap) newBreakWrap.hidden = !newBreakChk.checked;
+    });
+
     const addStopAction = () => {
       const nameInp = container.querySelector('#mid-new-name');
       const distInp = container.querySelector('#mid-new-dist');
       const etaInp = container.querySelector('#mid-new-eta');
+      const breakChk = container.querySelector('#mid-new-break');
+      const breakMinInp = container.querySelector('#mid-new-break-min');
       const name = String(nameInp?.value || '').trim().slice(0, 160);
       if (!name) return;
       const current = getStops();
@@ -460,6 +544,7 @@ export function mountIntermediateStopsEditor({
         showToast({ title: 'Stop limit reached', message: `Up to ${MAX_ROUTE_STOPS} total stops allowed per route.`, type: 'warning' });
         return;
       }
+      const isBreak = Boolean(breakChk?.checked);
       const next = [
         ...current,
         {
@@ -468,6 +553,8 @@ export function mountIntermediateStopsEditor({
           distanceKm: sanitizeDistanceKm(distInp?.value),
           eta: String(etaInp?.value || '').trim() || 'TBD',
           state: 'upcoming',
+          isBreakStop: isBreak,
+          breakDurationMin: isBreak ? sanitizeBreakDurationMin(breakMinInp?.value, 15) : null,
         },
       ];
       setStops(next);
@@ -574,12 +661,17 @@ export function openRouteFormModal(route, refreshFn) {
         const pendingName = String(backdrop.querySelector('#mid-new-name')?.value || '').trim();
         const draftMiddle = [...workingMiddleStops];
         if (pendingName && draftMiddle.length < MAX_INTERMEDIATE_STOPS) {
+          const isPendingBreak = Boolean(backdrop.querySelector('#mid-new-break')?.checked);
           draftMiddle.push({
             id: `st-${Date.now()}-pending`,
             name: pendingName,
             distanceKm: sanitizeDistanceKm(backdrop.querySelector('#mid-new-dist')?.value),
             eta: String(backdrop.querySelector('#mid-new-eta')?.value || '').trim() || 'TBD',
             state: 'upcoming',
+            isBreakStop: isPendingBreak,
+            breakDurationMin: isPendingBreak
+              ? sanitizeBreakDurationMin(backdrop.querySelector('#mid-new-break-min')?.value, 15)
+              : null,
           });
         }
         const stops = buildRouteStopsFromIntermediate({
@@ -676,12 +768,17 @@ export function openRouteFormModal(route, refreshFn) {
           const pendingName = String(backdrop.querySelector('#mid-new-name')?.value || '').trim();
           const finalMiddle = [...workingMiddleStops];
           if (pendingName && finalMiddle.length < MAX_INTERMEDIATE_STOPS) {
+            const isPendingBreak = Boolean(backdrop.querySelector('#mid-new-break')?.checked);
             finalMiddle.push({
               id: `st-${Date.now()}-pending`,
               name: pendingName,
               distanceKm: sanitizeDistanceKm(backdrop.querySelector('#mid-new-dist')?.value),
               eta: String(backdrop.querySelector('#mid-new-eta')?.value || '').trim() || 'TBD',
               state: 'upcoming',
+              isBreakStop: isPendingBreak,
+              breakDurationMin: isPendingBreak
+                ? sanitizeBreakDurationMin(backdrop.querySelector('#mid-new-break-min')?.value, 15)
+                : null,
             });
           }
           const stops = buildRouteStopsFromIntermediate({
@@ -748,14 +845,20 @@ export function openStopsModal(route, refreshFn) {
           const cleaned = workingStops
             .filter((st) => String(st?.name || '').trim().length > 0)
             .slice(0, MAX_ROUTE_STOPS)
-            .map((st, idx) => ({
-              ...st,
-              id: st.id || `st-${Date.now()}-${idx}`,
-              name: String(st.name).trim().slice(0, 160),
-              eta: String(st.eta || '').trim() || 'TBD',
-              distanceKm: sanitizeDistanceKm(st.distanceKm),
-            }));
+            .map((st, idx) => {
+              const isBreak = Boolean(st.isBreakStop);
+              return {
+                ...st,
+                id: st.id || `st-${Date.now()}-${idx}`,
+                name: String(st.name).trim().slice(0, 160),
+                eta: String(st.eta || '').trim() || 'TBD',
+                distanceKm: sanitizeDistanceKm(st.distanceKm),
+                isBreakStop: isBreak,
+                breakDurationMin: isBreak ? sanitizeBreakDurationMin(st.breakDurationMin, 15) : null,
+              };
+            });
           if (pendingName && cleaned.length < MAX_ROUTE_STOPS) {
+            const isPendingBreak = Boolean(backdrop.querySelector('#new-stop-break')?.checked);
             const insertAt = cleaned.length >= 2 ? cleaned.length - 1 : cleaned.length;
             cleaned.splice(insertAt, 0, {
               id: `st-${Date.now()}-pending`,
@@ -763,6 +866,10 @@ export function openStopsModal(route, refreshFn) {
               eta: String(backdrop.querySelector('#new-stop-eta')?.value || '').trim() || 'TBD',
               distanceKm: sanitizeDistanceKm(backdrop.querySelector('#new-stop-dist')?.value),
               state: 'upcoming',
+              isBreakStop: isPendingBreak,
+              breakDurationMin: isPendingBreak
+                ? sanitizeBreakDurationMin(backdrop.querySelector('#new-stop-break-min')?.value, 15)
+                : null,
             });
           }
           try {
@@ -810,34 +917,66 @@ export function openStopsModal(route, refreshFn) {
               .map((st, idx) => {
                 const isStart = idx === 0;
                 const isEnd = idx === workingStops.length - 1 && workingStops.length > 1;
+                const isBreak = !isStart && !isEnd && Boolean(st.isBreakStop);
+                const stayMin = isBreak ? sanitizeBreakDurationMin(st.breakDurationMin, 15) : 15;
                 const endpointTag = isStart
                   ? '<span class="badge badge--govt">Start</span>'
                   : isEnd
                     ? '<span class="badge badge--success">End</span>'
                     : '';
                 return `
-                  <div class="stop-editor-row stop-editor-row--detailed ${isStart || isEnd ? 'stop-editor-row--endpoint' : ''}">
-                    <span class="stop-editor-row__order">${idx + 1}</span>
-                    <div class="stop-editor-meta">
-                      ${endpointTag}
-                      <input class="input" data-stop-name="${idx}" maxlength="160" value="${escapeHtml(st.name || '')}" aria-label="Stop name ${idx + 1}" />
+                  <div class="stop-editor-item ${isBreak ? 'is-break-stop' : ''} ${isStart || isEnd ? 'is-endpoint-item' : ''}">
+                    <div class="stop-editor-row stop-editor-row--detailed ${isStart || isEnd ? 'stop-editor-row--endpoint' : ''}">
+                      <span class="stop-editor-row__order">${idx + 1}</span>
+                      <div class="stop-editor-meta">
+                        ${endpointTag}
+                        <input class="input" data-stop-name="${idx}" maxlength="160" value="${escapeHtml(st.name || '')}" aria-label="Stop name ${idx + 1}" />
+                      </div>
+                      <input class="input tabular" type="number" min="0" max="20000" step="0.1" data-stop-dist="${idx}" value="${escapeHtml(st.distanceKm ?? '')}" placeholder="km" aria-label="Stop distance km ${idx + 1}" />
+                      <input class="input tabular" data-stop-eta="${idx}" value="${escapeHtml(st.eta || '')}" placeholder="ETA" aria-label="Stop ETA ${idx + 1}" />
+                      <div class="table__actions">
+                        <button type="button" class="btn btn--ghost btn--sm" data-move-up="${idx}" ${idx === 0 ? 'disabled' : ''} aria-label="Move stop up">${icons.arrowUp(14)}</button>
+                        <button type="button" class="btn btn--ghost btn--sm" data-move-down="${idx}" ${idx === workingStops.length - 1 ? 'disabled' : ''} aria-label="Move stop down">${icons.arrowDown(14)}</button>
+                        <button type="button" class="btn btn--ghost btn--sm" style="color:var(--color-danger);" data-remove-stop="${idx}" ${workingStops.length <= 2 ? 'disabled' : ''} aria-label="Delete stop">${icons.trash(14)}</button>
+                      </div>
                     </div>
-                    <input class="input tabular" type="number" min="0" max="20000" step="0.1" data-stop-dist="${idx}" value="${escapeHtml(st.distanceKm ?? '')}" placeholder="km" aria-label="Stop distance km ${idx + 1}" />
-                    <input class="input tabular" data-stop-eta="${idx}" value="${escapeHtml(st.eta || '')}" placeholder="ETA" aria-label="Stop ETA ${idx + 1}" />
-                    <div class="table__actions">
-                      <button type="button" class="btn btn--ghost btn--sm" data-move-up="${idx}" ${idx === 0 ? 'disabled' : ''} aria-label="Move stop up">${icons.arrowUp(14)}</button>
-                      <button type="button" class="btn btn--ghost btn--sm" data-move-down="${idx}" ${idx === workingStops.length - 1 ? 'disabled' : ''} aria-label="Move stop down">${icons.arrowDown(14)}</button>
-                      <button type="button" class="btn btn--ghost btn--sm" style="color:var(--color-danger);" data-remove-stop="${idx}" ${workingStops.length <= 2 ? 'disabled' : ''} aria-label="Delete stop">${icons.trash(14)}</button>
-                    </div>
+                    ${
+                      !isStart && !isEnd
+                        ? `<div class="stop-editor-break">
+                            <label class="stop-break-toggle">
+                              <input type="checkbox" data-stop-break="${idx}" ${isBreak ? 'checked' : ''} />
+                              <span>Break / Restroom stop</span>
+                            </label>
+                            <div class="stop-break-duration" data-stop-break-wrap="${idx}" ${isBreak ? '' : 'hidden'}>
+                              <label class="text-xs text-muted" for="stop-break-min-${idx}">Stay time:</label>
+                              <input id="stop-break-min-${idx}" class="input input--sm tabular stop-break-input" type="number" min="1" max="180" step="1" data-stop-break-min="${idx}" value="${escapeHtml(stayMin)}" aria-label="Break stay time in minutes for stop ${idx + 1}" />
+                              <span class="text-xs text-muted">min</span>
+                            </div>
+                          </div>`
+                        : ''
+                    }
                   </div>`;
               })
               .join('')}
           </div>
-          <div class="row-wrap" style="padding-top:8px; border-top:1px solid var(--color-border);">
-            <input id="new-stop-name" class="input" style="flex:1; min-width:170px;" maxlength="160" placeholder="Add stop between start & destination..." ${atLimit ? 'disabled' : ''} />
-            <input id="new-stop-dist" class="input tabular" type="number" min="0" max="20000" step="0.1" style="width:92px;" placeholder="km" ${atLimit ? 'disabled' : ''} />
-            <input id="new-stop-eta" class="input tabular" style="width:100px;" placeholder="ETA e.g. 09:15" ${atLimit ? 'disabled' : ''} />
-            <button type="button" id="add-stop-btn" class="btn btn--secondary" ${atLimit ? 'disabled' : ''}>${icons.plus(15)}<span>Insert Stop</span></button>
+          <div class="stack-xs" style="padding-top:8px; border-top:1px solid var(--color-border);">
+            <div class="row-wrap">
+              <input id="new-stop-name" class="input" style="flex:1; min-width:170px;" maxlength="160" placeholder="Add stop between start & destination..." ${atLimit ? 'disabled' : ''} />
+              <input id="new-stop-dist" class="input tabular" type="number" min="0" max="20000" step="0.1" style="width:92px;" placeholder="km" ${atLimit ? 'disabled' : ''} />
+              <input id="new-stop-eta" class="input tabular" style="width:100px;" placeholder="ETA e.g. 09:15" ${atLimit ? 'disabled' : ''} />
+              <button type="button" id="add-stop-btn" class="btn btn--secondary" ${atLimit ? 'disabled' : ''}>${icons.plus(15)}<span>Insert Stop</span></button>
+            </div>
+            <div class="stop-editor-break stop-editor-break--new">
+              <label class="stop-break-toggle">
+                <input type="checkbox" id="new-stop-break" ${atLimit ? 'disabled' : ''} />
+                <span>Mark as Break / Restroom stop</span>
+              </label>
+              <div class="stop-break-duration" id="new-stop-break-wrap" hidden>
+                <label class="text-xs text-muted" for="new-stop-break-min">Stay time:</label>
+                <input id="new-stop-break-min" class="input input--sm tabular stop-break-input" type="number" min="1" max="180" step="1" value="15" ${atLimit ? 'disabled' : ''} />
+                <span class="text-xs text-muted">min</span>
+              </div>
+            </div>
           </div>
         `;
 
@@ -854,6 +993,25 @@ export function openStopsModal(route, refreshFn) {
         container.querySelectorAll('[data-stop-eta]').forEach((inp) => {
           inp.addEventListener('input', () => {
             workingStops[Number(inp.dataset.stopEta)].eta = inp.value;
+          });
+        });
+        container.querySelectorAll('[data-stop-break]').forEach((chk) => {
+          chk.addEventListener('change', () => {
+            const idx = Number(chk.dataset.stopBreak);
+            const isBreak = Boolean(chk.checked);
+            workingStops[idx].isBreakStop = isBreak;
+            workingStops[idx].breakDurationMin = isBreak
+              ? sanitizeBreakDurationMin(workingStops[idx].breakDurationMin, 15)
+              : null;
+            const wrap = container.querySelector(`[data-stop-break-wrap="${idx}"]`);
+            if (wrap) wrap.hidden = !isBreak;
+            chk.closest('.stop-editor-item')?.classList.toggle('is-break-stop', isBreak);
+          });
+        });
+        container.querySelectorAll('[data-stop-break-min]').forEach((inp) => {
+          inp.addEventListener('input', () => {
+            const idx = Number(inp.dataset.stopBreakMin);
+            workingStops[idx].breakDurationMin = sanitizeBreakDurationMin(inp.value, 15);
           });
         });
         container.querySelectorAll('[data-move-up]').forEach((b) => {
@@ -878,10 +1036,21 @@ export function openStopsModal(route, refreshFn) {
           });
         });
 
+        const newStopBreakChk = container.querySelector('#new-stop-break');
+        const newStopBreakWrap = container.querySelector('#new-stop-break-wrap');
+        newStopBreakChk?.addEventListener('change', () => {
+          if (newStopBreakWrap) newStopBreakWrap.hidden = !newStopBreakChk.checked;
+        });
+
         const addStop = () => {
           const name = container.querySelector('#new-stop-name').value.trim().slice(0, 160);
           const dist = sanitizeDistanceKm(container.querySelector('#new-stop-dist').value);
           const eta = container.querySelector('#new-stop-eta').value.trim();
+          const isBreak = Boolean(container.querySelector('#new-stop-break')?.checked);
+          const stayMin = sanitizeBreakDurationMin(
+            container.querySelector('#new-stop-break-min')?.value,
+            15
+          );
           if (!name) return;
           if (workingStops.length >= MAX_ROUTE_STOPS) {
             showToast({ title: 'Stop limit reached', message: `Up to ${MAX_ROUTE_STOPS} total stops allowed per route.`, type: 'warning' });
@@ -894,6 +1063,8 @@ export function openStopsModal(route, refreshFn) {
             eta: eta || 'TBD',
             state: 'upcoming',
             distanceKm: dist,
+            isBreakStop: isBreak,
+            breakDurationMin: isBreak ? stayMin : null,
           });
           renderEditor();
           container.querySelector('#new-stop-name')?.focus();
@@ -912,6 +1083,7 @@ export function openStopsModal(route, refreshFn) {
           const pendingName = String(container.querySelector('#new-stop-name')?.value || '').trim();
           const draftStops = structuredClone(workingStops);
           if (pendingName && draftStops.length < MAX_ROUTE_STOPS) {
+            const isPendingBreak = Boolean(container.querySelector('#new-stop-break')?.checked);
             const insertIdx = draftStops.length >= 2 ? draftStops.length - 1 : draftStops.length;
             draftStops.splice(insertIdx, 0, {
               id: `st-${Date.now()}-pending`,
@@ -919,6 +1091,10 @@ export function openStopsModal(route, refreshFn) {
               eta: String(container.querySelector('#new-stop-eta')?.value || '').trim() || 'TBD',
               state: 'upcoming',
               distanceKm: sanitizeDistanceKm(container.querySelector('#new-stop-dist')?.value),
+              isBreakStop: isPendingBreak,
+              breakDurationMin: isPendingBreak
+                ? sanitizeBreakDurationMin(container.querySelector('#new-stop-break-min')?.value, 15)
+                : null,
             });
           }
           setButtonLoading(stopsRearrangeBtn, true, 'Rearranging...');
@@ -1004,6 +1180,8 @@ export function renderRoutesPage(root, navigate) {
             .map((route) => {
               const stops = Array.isArray(route.stops) ? route.stops : [];
               const midCount = Math.max(0, stops.length - 2);
+              const breakStops = stops.filter((st) => st?.isBreakStop);
+              const breakSummary = formatBreakSummary(stops);
               const audit = getRouteAuditSync(route.id);
               return `
               <section class="card stack-sm">
@@ -1019,6 +1197,12 @@ export function renderRoutesPage(root, navigate) {
                       <span class="tabular">${escapeHtml(route.distanceKm)} km</span>
                       <span aria-hidden="true">·</span>
                       <span class="tabular">${stops.length} stops (${midCount} in between)</span>
+                      ${
+                        breakStops.length
+                          ? `<span aria-hidden="true">·</span>
+                             <span class="tabular">${breakStops.length} break/restroom stop${breakStops.length === 1 ? '' : 's'}</span>`
+                          : ''
+                      }
                     </div>
                   </div>
                   <div class="row-wrap">
@@ -1031,8 +1215,20 @@ export function renderRoutesPage(root, navigate) {
                   </div>
                 </div>
                 <div class="stops-preview text-xs">
-                  ${stops.map((st, idx) => `<span>${escapeHtml(st.name)}</span>${idx < stops.length - 1 ? '<span class="stops-preview__sep">→</span>' : ''}`).join('')}
+                  ${stops
+                    .map((st, idx) => {
+                      const breakBadge = st.isBreakStop
+                        ? ` <span class="badge badge--warning" style="padding:1px 6px; font-size:10px;">Break · ${escapeHtml(sanitizeBreakDurationMin(st.breakDurationMin, 15))}m</span>`
+                        : '';
+                      return `<span>${escapeHtml(st.name)}${breakBadge}</span>${idx < stops.length - 1 ? '<span class="stops-preview__sep">→</span>' : ''}`;
+                    })
+                    .join('')}
                 </div>
+                ${
+                  breakSummary
+                    ? `<div class="text-xs text-muted"><strong>Break / Restroom:</strong> ${escapeHtml(breakSummary)}</div>`
+                    : ''
+                }
                 ${
                   audit
                     ? `<div class="text-xs text-muted">

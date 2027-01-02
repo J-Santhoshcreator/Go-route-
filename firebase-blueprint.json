@@ -110,12 +110,20 @@
         "lat": { "type": "number" },
         "lng": { "type": "number" },
         "accuracy": { "type": "number" },
+        "speedKmh": { "type": "number", "description": "Optional live speed in km/h (0-250) used to detect whether the bus is moving." },
         "currentLabel": { "type": "string", "minLength": 1, "maxLength": 240 },
         "lastUpdated": { "type": "string", "minLength": 1, "maxLength": 64 },
         "nextStopDistanceKm": { "type": "number" },
         "nextStopEtaMin": { "type": "number" },
         "occupancyStatus": { "type": "string", "enum": ["Available", "Few Seats", "Standing Only", "Full"] },
         "occupancyUpdatedAt": { "type": "string", "maxLength": 64 },
+        "breakAlertId": { "type": "string", "maxLength": 64 },
+        "breakAlertStop": { "type": "string", "maxLength": 160 },
+        "breakAlertMessage": { "type": "string", "maxLength": 300 },
+        "breakAlertLeaveAt": { "type": "string", "maxLength": 64 },
+        "breakAlertSentAt": { "type": "string", "maxLength": 64 },
+        "breakAlertBy": { "type": "string", "maxLength": 120 },
+        "breakAlertActive": { "type": "boolean" },
         "updatedByUid": { "type": "string", "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -148,7 +156,10 @@
         "origin": { "type": "string", "minLength": 1, "maxLength": 160 },
         "destination": { "type": "string", "minLength": 1, "maxLength": 160 },
         "distanceKm": { "type": "number" },
-        "stops": { "type": "array" },
+        "stops": {
+          "type": "array",
+          "description": "Up to 50 ordered stop objects; each stop may include optional isBreakStop (boolean) and breakDurationMin (number, 1-180 minutes stay duration for break/restroom)."
+        },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -354,12 +365,13 @@
     },
     "TicketBooking": {
       "title": "TicketBooking",
-      "description": "Confirmed passenger seat booking record atomically created alongside seatLocks and ticketLookups.",
+      "description": "Confirmed passenger booking record. Online seat bookings use bookingChannel 'online-seat' with atomic seatLocks; Walk-In QR tickets use bookingChannel 'qr-walkin' on Walk-In buses with no seatLocks.",
       "type": "object",
       "properties": {
         "bookingId": { "type": "string", "minLength": 4, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "busNumber": { "type": "string", "minLength": 2, "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "busType": { "type": "string", "enum": ["Government", "Private"] },
+        "bookingChannel": { "type": "string", "enum": ["online-seat", "qr-walkin"] },
         "travelDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
         "departureTime": { "type": "string", "minLength": 1, "maxLength": 20 },
         "boardingStop": { "type": "string", "minLength": 1, "maxLength": 160 },

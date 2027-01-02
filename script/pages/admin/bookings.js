@@ -223,7 +223,11 @@ export function renderBookingsPage(root, navigate) {
                           </td>
                           <td>
                             <div class="tabular text-xs">${escapeHtml(bk.travelDate)} · ${escapeHtml(bk.departureTime || '08:00')}</div>
-                            <div class="mono font-semibold">${escapeHtml((bk.seatNumbers || []).join(', '))}</div>
+                            <div class="mono font-semibold">${escapeHtml(
+                              (bk.seatNumbers || []).length
+                                ? bk.seatNumbers.join(', ')
+                                : `Walk-In QR (${bk.seatCount || 1} pax)`
+                            )}</div>
                           </td>
                           <td class="tabular">
                             <div class="font-semibold">₹${escapeHtml(bk.totalFare ?? 0)}</div>
@@ -448,7 +452,11 @@ export function renderBookingsPage(root, navigate) {
                 </div>
                 <div>
                   <div class="ref-pair__label">Travel Date &amp; Seats</div>
-                  <div class="ref-pair__val tabular">${escapeHtml(bk.travelDate)} ${escapeHtml(bk.departureTime || '08:00')} · ${escapeHtml((bk.seatNumbers || []).join(', '))}</div>
+                  <div class="ref-pair__val tabular">${escapeHtml(bk.travelDate)} ${escapeHtml(bk.departureTime || '08:00')} · ${escapeHtml(
+                    (bk.seatNumbers || []).length
+                      ? bk.seatNumbers.join(', ')
+                      : `Walk-In QR (${bk.seatCount || 1} pax)`
+                  )}</div>
                 </div>
               </div>
 

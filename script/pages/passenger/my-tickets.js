@@ -75,7 +75,11 @@ export async function renderMyTicketsPage(root, _navigate) {
           <div class="ref-pair">
             <div>
               <div class="ref-pair__label">Bus &amp; Seat(s)</div>
-              <div class="ref-pair__val">${escapeHtml(bk.busNumber)} · ${escapeHtml((bk.seatNumbers || []).join(', ') || '—')}</div>
+              <div class="ref-pair__val">${escapeHtml(bk.busNumber)} · ${escapeHtml(
+                (bk.seatNumbers || []).length
+                  ? bk.seatNumbers.join(', ')
+                  : `Walk-In QR (${bk.seatCount || 1} pax)`
+              )}</div>
             </div>
             <div>
               <div class="ref-pair__label">Travel Date &amp; Departure</div>
@@ -173,7 +177,11 @@ export async function renderMyTicketsPage(root, _navigate) {
               const summary = [
                 `Cancellation Request for Booking ID: ${bk.bookingId}`,
                 `Bus: ${bk.busNumber} | Travel: ${bk.travelDate} ${bk.departureTime || ''}`,
-                `Route: ${bk.boardingStop || '—'} -> ${bk.dropStop || '—'} | Seat(s): ${(bk.seatNumbers || []).join(', ')}`,
+                `Route: ${bk.boardingStop || '—'} -> ${bk.dropStop || '—'} | Seat(s): ${
+                  (bk.seatNumbers || []).length
+                    ? bk.seatNumbers.join(', ')
+                    : `Walk-In QR (${bk.seatCount || 1} pax)`
+                }`,
                 `Passenger: ${bk.passengerName || '—'} (${bk.passengerPhone || '—'})`,
                 `Requested At: ${new Date().toISOString()} (${calc.timeRemainingLabel})`,
                 `Original Fare: ₹${calc.totalFare} | Policy: ${calc.tierLabel}`,
@@ -213,7 +221,10 @@ export async function renderMyTicketsPage(root, _navigate) {
 
   const renderBookingCard = (bk) => {
     const isCancelled = (bk.status || 'Confirmed') === 'Cancelled';
-    const seatList = Array.isArray(bk.seatNumbers) ? bk.seatNumbers.join(', ') : '—';
+    const seatList =
+      Array.isArray(bk.seatNumbers) && bk.seatNumbers.length
+        ? bk.seatNumbers.join(', ')
+        : `Walk-In QR (${bk.seatCount || 1} pax)`;
 
     if (isCancelled) {
       const refundedAmt = Number(bk.refundAmount ?? 0);

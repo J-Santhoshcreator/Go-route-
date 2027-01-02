@@ -891,6 +891,28 @@ export async function resolveStaffFromCurrentUser(user = auth.currentUser) {
     handleFirestoreError(error, OperationType.GET, `${detailCollection}/${roster.staffId}`);
   }
 
+  // Road-safety lock: drivers cannot sign in while their assigned bus is moving.
+  // Conductors and admins can still sign in to handle passenger updates.
+  if (roster.staffType === 'Driver' && assignedBus) {
+    const moveCheck = await checkBusMovingForDriver(assignedBus);
+    if (moveCheck.moving) {
+      const speedPart =
+        moveCheck.speedKmh != null ? ` (~${Math.round(moveCheck.speedKmh)} km/h)` : '';
+      throw Object.assign(
+        new Error(
+          `Your assigned bus (${moveCheck.busLabel}) is currently moving${speedPart}. For passenger and road safety, drivers cannot log in while the bus is moving. Please park safely first or let the conductor handle updates during the trip.`
+        ),
+        {
+          code: 'DRIVER_BUS_MOVING',
+          busNumber: moveCheck.busNumber,
+          busLabel: moveCheck.busLabel,
+          speedKmh: moveCheck.speedKmh,
+          email: resolvedEmail || phoneNumber,
+        }
+      );
+    }
+  }
+
   if (email) {
     await ensureUserProfileDoc(user, 'staff', roster);
   }
@@ -907,6 +929,77 @@ export async function resolveStaffFromCurrentUser(user = auth.currentUser) {
   };
   saveSession(session);
   return session;
+}
+
+const DRIVER_MOVING_SPEED_KMH = 5;
+const DRIVER_MOVING_MAX_AGE_MS = 10 * 60 * 1000;
+
+function calcDistanceKm(lat1, lng1, lat2, lng2) {
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+export async function checkBusMovingForDriver(busNumber) {
+  const code = normalizeBusNumber(busNumber);
+  if (!code) {
+    return { moving: false, busNumber: '', busLabel: '', speedKmh: null };
+  }
+
+  let busData = null;
+  let locData = null;
+  if (APP_CONFIG.MODE === 'firebase' && navigator.onLine) {
+    try {
+      const [busSnap, locSnap] = await Promise.all([
+        getDoc(doc(db, 'buses', code)),
+        getDoc(doc(db, 'locations', code)),
+      ]);
+      busData = busSnap.exists() ? snapToObj(busSnap) : null;
+      locData = locSnap.exists() ? snapToObj(locSnap) : null;
+    } catch {
+      // Fall back to local cache if network read fails
+      const cached = getBusDetailsSync(code);
+      busData = cached || null;
+      locData = cached?.location || null;
+    }
+  } else {
+    const cached = getBusDetailsSync(code);
+    busData = cached || null;
+    locData = cached?.location || null;
+  }
+
+  const busLabel = busData?.displayCode || code;
+  if (!busData || busData.active === false) {
+    return { moving: false, busNumber: code, busLabel, speedKmh: null };
+  }
+  if (busData.tripStatus === 'Completed' || busData.tripStatus === 'Boarding') {
+    return { moving: false, busNumber: code, busLabel, speedKmh: null };
+  }
+  if (!locData || locData.status !== 'live') {
+    return { moving: false, busNumber: code, busLabel, speedKmh: null };
+  }
+
+  const updatedMs = locData.lastUpdated ? Date.parse(locData.lastUpdated) : NaN;
+  if (Number.isFinite(updatedMs) && Date.now() - updatedMs > DRIVER_MOVING_MAX_AGE_MS) {
+    return { moving: false, busNumber: code, busLabel, speedKmh: null };
+  }
+
+  if (typeof locData.speedKmh === 'number' && Number.isFinite(locData.speedKmh)) {
+    const speedKmh = Math.max(0, Math.min(250, locData.speedKmh));
+    return {
+      moving: speedKmh >= DRIVER_MOVING_SPEED_KMH,
+      busNumber: code,
+      busLabel,
+      speedKmh,
+    };
+  }
+
+  // Fail-safe: live GPS active within the last 10 minutes with no parked speed reading
+  return { moving: true, busNumber: code, busLabel, speedKmh: null };
 }
 
 async function completeStaffAuth(user) {
@@ -1600,13 +1693,35 @@ export async function refreshLiveLocation(busNumber) {
 
 export async function pushStaffLiveLocation(
   busNumber,
-  { lat, lng, accuracy = null, currentLabel = '' }
+  { lat, lng, accuracy = null, speedKmh = null, currentLabel = '' }
 ) {
   const code = normalizeBusNumber(busNumber);
   if (!code) throw new Error('Assigned bus number is required to transmit GPS.');
   if (!auth.currentUser?.uid) throw new Error('Please sign in with Google to transmit GPS.');
 
   const now = new Date().toISOString();
+  const prevLoc = getBusDetailsSync(code)?.location || {};
+
+  // Use device GPS speed when available; otherwise derive speed from previous live fix
+  let resolvedSpeedKmh = null;
+  if (typeof speedKmh === 'number' && Number.isFinite(speedKmh) && speedKmh >= 0) {
+    resolvedSpeedKmh = Math.min(250, Math.round(speedKmh * 10) / 10);
+  } else if (
+    typeof prevLoc.lat === 'number' &&
+    typeof prevLoc.lng === 'number' &&
+    prevLoc.lastUpdated
+  ) {
+    const prevMs = Date.parse(prevLoc.lastUpdated);
+    const dtHours = (Date.now() - prevMs) / 3_600_000;
+    if (Number.isFinite(prevMs) && dtHours > 0.0005 && dtHours <= 0.04) {
+      const distKm = calcDistanceKm(prevLoc.lat, prevLoc.lng, Number(lat), Number(lng));
+      const estSpeed = distKm / dtHours;
+      if (Number.isFinite(estSpeed) && estSpeed >= 0 && estSpeed <= 160) {
+        resolvedSpeedKmh = Math.round(estSpeed * 10) / 10;
+      }
+    }
+  }
+
   const label = currentLabel || 'Live GPS signal active';
   const locPayload = {
     busNumber: code,
@@ -1620,6 +1735,9 @@ export async function pushStaffLiveLocation(
   };
   if (typeof accuracy === 'number' && !Number.isNaN(accuracy)) {
     locPayload.accuracy = Math.min(50000, Math.max(0, Math.round(accuracy)));
+  }
+  if (resolvedSpeedKmh !== null) {
+    locPayload.speedKmh = resolvedSpeedKmh;
   }
 
   if (APP_CONFIG.MODE === 'firebase') {
@@ -1653,7 +1771,6 @@ export async function pushStaffLiveLocation(
     }
   }
 
-  const prevLoc = getBusDetailsSync(code)?.location || {};
   const clientLoc = {
     ...prevLoc,
     busNumber: code,
@@ -1661,6 +1778,7 @@ export async function pushStaffLiveLocation(
     lat: Number(lat),
     lng: Number(lng),
     accuracy: locPayload.accuracy ?? null,
+    speedKmh: resolvedSpeedKmh,
     currentLabel: label,
     lastUpdated: now,
     nextStopDistanceKm: null,
@@ -1724,6 +1842,145 @@ export async function pushStaffOccupancyStatus(busNumber, occupancyStatus) {
   setState((draft) => {
     const bus = draft.buses.find((b) => normalizeBusNumber(b.busNumber) === code);
     if (bus) bus.location = nextLoc;
+    if (Array.isArray(draft.locations)) {
+      draft.locations = upsertByKey(draft.locations, nextLoc, 'busNumber');
+    }
+    return draft;
+  });
+  return nextLoc;
+}
+
+export async function pushStaffBreakDepartureAlert(
+  busNumber,
+  { stopName = '', leaveInMinutes = 2, customNote = '', staffName = '' } = {}
+) {
+  if (getAdminSession() || !getSession()) {
+    throw new Error('Only assigned bus staff (not admin) can send break departure notifications.');
+  }
+  const code = normalizeBusNumber(busNumber);
+  if (!code) throw new Error('No bus assigned for break departure notification.');
+  const bus = getBusDetailsSync(code);
+  const displayCode = bus?.displayCode || code;
+  const cleanStop = String(stopName || '').trim().slice(0, 160);
+  if (!cleanStop) {
+    throw new Error('Select or enter the break / restroom stop name.');
+  }
+  const mins = Math.max(1, Math.min(10, Math.round(Number(leaveInMinutes) || 2)));
+  const cleanNote = String(customNote || '').trim().slice(0, 120);
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const leaveAtIso = new Date(nowMs + mins * 60 * 1000).toISOString();
+  const alertId = generateId('BRK');
+  const senderLabel = String(staffName || getSession()?.name || 'Bus Staff').trim().slice(0, 120);
+  const baseMessage = `Bus ${displayCode} is ready to leave ${cleanStop} in ${mins} minute${mins === 1 ? '' : 's'}. Please board now.`;
+  const breakAlertMessage = (cleanNote ? `${baseMessage} Note: ${cleanNote}` : baseMessage).slice(0, 300);
+  const prevLoc = bus?.location || {};
+
+  if (APP_CONFIG.MODE === 'firebase') {
+    if (!auth.currentUser?.uid) {
+      throw new Error('Please sign in as bus staff to send break departure alerts.');
+    }
+    const locRef = doc(db, 'locations', code);
+    try {
+      const snap = await getDoc(locRef);
+      if (snap.exists()) {
+        await updateDoc(locRef, {
+          breakAlertId: alertId,
+          breakAlertStop: cleanStop,
+          breakAlertMessage,
+          breakAlertLeaveAt: leaveAtIso,
+          breakAlertSentAt: nowIso,
+          breakAlertBy: senderLabel,
+          breakAlertActive: true,
+          updatedByUid: auth.currentUser.uid,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(locRef, {
+          busNumber: code,
+          status: prevLoc.status || 'unavailable',
+          currentLabel: prevLoc.currentLabel || `At break stop: ${cleanStop}`,
+          lastUpdated: nowIso,
+          breakAlertId: alertId,
+          breakAlertStop: cleanStop,
+          breakAlertMessage,
+          breakAlertLeaveAt: leaveAtIso,
+          breakAlertSentAt: nowIso,
+          breakAlertBy: senderLabel,
+          breakAlertActive: true,
+          updatedByUid: auth.currentUser.uid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (error) {
+      if (error?.code === 'permission-denied') {
+        throw new Error('Permission denied: only active onboard bus staff (not admin) can send break departure alerts.');
+      }
+      handleFirestoreError(error, OperationType.WRITE, `locations/${code}`);
+    }
+  }
+
+  const nextLoc = {
+    ...prevLoc,
+    busNumber: code,
+    breakAlertId: alertId,
+    breakAlertStop: cleanStop,
+    breakAlertMessage,
+    breakAlertLeaveAt: leaveAtIso,
+    breakAlertSentAt: nowIso,
+    breakAlertBy: senderLabel,
+    breakAlertActive: true,
+  };
+  setState((draft) => {
+    const b = draft.buses.find((x) => normalizeBusNumber(x.busNumber) === code);
+    if (b) b.location = nextLoc;
+    if (Array.isArray(draft.locations)) {
+      draft.locations = upsertByKey(draft.locations, nextLoc, 'busNumber');
+    }
+    return draft;
+  });
+  return nextLoc;
+}
+
+export async function clearStaffBreakDepartureAlert(busNumber) {
+  if (getAdminSession() || !getSession()) {
+    throw new Error('Only assigned bus staff (not admin) can clear break departure alerts.');
+  }
+  const code = normalizeBusNumber(busNumber);
+  if (!code) throw new Error('No bus assigned.');
+  const bus = getBusDetailsSync(code);
+  const prevLoc = bus?.location || {};
+
+  if (APP_CONFIG.MODE === 'firebase') {
+    if (!auth.currentUser?.uid) {
+      throw new Error('Please sign in as bus staff to clear this alert.');
+    }
+    const locRef = doc(db, 'locations', code);
+    try {
+      const snap = await getDoc(locRef);
+      if (snap.exists()) {
+        await updateDoc(locRef, {
+          breakAlertActive: false,
+          updatedByUid: auth.currentUser.uid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (error) {
+      if (error?.code === 'permission-denied') {
+        throw new Error('Permission denied: only active onboard bus staff (not admin) can clear break departure alerts.');
+      }
+      handleFirestoreError(error, OperationType.WRITE, `locations/${code}`);
+    }
+  }
+
+  const nextLoc = {
+    ...prevLoc,
+    busNumber: code,
+    breakAlertActive: false,
+  };
+  setState((draft) => {
+    const b = draft.buses.find((x) => normalizeBusNumber(x.busNumber) === code);
+    if (b) b.location = nextLoc;
     if (Array.isArray(draft.locations)) {
       draft.locations = upsertByKey(draft.locations, nextLoc, 'busNumber');
     }
@@ -2926,13 +3183,33 @@ export async function adminSaveRoute(routeData, existingId = null) {
       if (!snap.exists()) throw new Error('Route not found.');
       createdAtVal = snap.data().createdAt || serverTimestamp();
     }
+    const cleanStops = (Array.isArray(routeData.stops) ? routeData.stops : [])
+      .slice(0, 50)
+      .filter((st) => st && typeof st === 'object' && String(st.name || '').trim())
+      .map((st, idx) => {
+        const isBreak = Boolean(st.isBreakStop);
+        const rawStay = Number(st.breakDurationMin);
+        const stayMin =
+          isBreak && Number.isFinite(rawStay)
+            ? Math.max(1, Math.min(180, Math.round(rawStay)))
+            : isBreak
+              ? 15
+              : null;
+        return {
+          ...st,
+          id: String(st.id || `st-${Date.now()}-${idx}`).slice(0, 128),
+          name: String(st.name).trim().slice(0, 160),
+          isBreakStop: isBreak,
+          breakDurationMin: stayMin,
+        };
+      });
     const routeRecord = {
       id: targetId,
       name: String(routeData.name || '').trim(),
       origin: String(routeData.origin || '').trim(),
       destination: String(routeData.destination || '').trim(),
       distanceKm: Math.max(0, Number(routeData.distanceKm) || 0),
-      stops: Array.isArray(routeData.stops) ? routeData.stops : [],
+      stops: cleanStops,
       createdAt: createdAtVal,
       updatedAt: serverTimestamp(),
     };
@@ -3815,6 +4092,168 @@ export async function bookTicketAtomic({
     boardingStop: cleanBoarding,
     dropStop: cleanDrop,
     seatNumbers: cleanSeats,
+    farePerSeat,
+    totalFare,
+    sourceType: bus.type === 'Private' ? 'private' : 'govt',
+  });
+
+  return clientBooking;
+}
+
+export async function bookWalkInQrTicket({
+  busNumber,
+  travelDate,
+  boardingStop,
+  dropStop,
+  passengerCount = 1,
+  passengerName,
+  passengerPhone,
+  passengerEmail = '',
+  payment = null,
+}) {
+  const code = normalizeBusNumber(busNumber);
+  const dateStr = String(travelDate || '').trim();
+  const count = Math.max(1, Math.min(4, Math.floor(Number(passengerCount) || 1)));
+
+  if (!code) throw new Error('Select a valid Walk-In bus.');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) throw new Error('Select a valid travel date.');
+
+  const cleanName = String(passengerName || '').trim();
+  const cleanPhone = String(passengerPhone || '').trim();
+  const cleanEmail = String(passengerEmail || '').trim();
+  if (cleanName.length < 2) throw new Error('Enter passenger full name.');
+  if (cleanPhone.replace(/\D/g, '').length < 6) {
+    throw new Error('Enter a valid contact mobile number.');
+  }
+
+  const bus = getBusDetailsSync(code) || (await lookupBus(code));
+  if (!bus || bus.active === false) {
+    throw new Error(`Bus ${code} is not currently active.`);
+  }
+  if (!isWalkInBus(bus)) {
+    throw new Error(
+      `QR ticket booking is only available for Walk-In buses. For ${bus.displayCode || code}, please book a reserved seat on the Book Ticket page.`
+    );
+  }
+
+  const cleanBoarding = String(boardingStop || bus.origin || 'Origin').trim();
+  const cleanDrop = String(dropStop || bus.destination || 'Destination').trim();
+  if (!cleanBoarding || !cleanDrop || cleanBoarding === cleanDrop) {
+    throw new Error('Select a valid boarding stop and a later drop stop.');
+  }
+
+  const farePerSeat = computeSeatFare(bus, cleanBoarding, cleanDrop);
+  const totalFare = farePerSeat * count;
+  const bookingId = generateId(bus.type === 'Private' ? 'BKG-QR' : 'TKT-QR');
+  const deviceId = getOrCreateDeviceId();
+  const nowIso = new Date().toISOString();
+
+  const resolvedPayment = payment && typeof payment === 'object' ? payment : null;
+  const bookingPayload = {
+    bookingId,
+    busNumber: code,
+    busType: bus.type || 'Government',
+    bookingChannel: 'qr-walkin',
+    travelDate: dateStr,
+    departureTime: bus.departureTime || '08:00',
+    boardingStop: cleanBoarding,
+    dropStop: cleanDrop,
+    seatNumbers: [],
+    seatCount: count,
+    farePerSeat,
+    totalFare,
+    passengerName: cleanName,
+    passengerPhone: cleanPhone,
+    passengerEmail: cleanEmail || '',
+    deviceId,
+    ownerUid: auth.currentUser?.uid || null,
+    seatAttributes: { isWomanSeat: false, gender: 'general', category: 'Walk-In QR' },
+    status: 'Confirmed',
+    bookedAt: nowIso,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (resolvedPayment?.paymentProvider && resolvedPayment?.paymentId) {
+    bookingPayload.paymentProvider = String(resolvedPayment.paymentProvider).slice(0, 24);
+    bookingPayload.paymentStatus = 'Paid';
+    bookingPayload.paymentId = String(resolvedPayment.paymentId).slice(0, 128);
+    bookingPayload.paymentOrderId = String(resolvedPayment.orderId || resolvedPayment.paymentId).slice(0, 128);
+    bookingPayload.paymentCurrency = String(resolvedPayment.currency || 'INR').slice(0, 8);
+    bookingPayload.paidAt = String(resolvedPayment.paidAt || nowIso).slice(0, 64);
+  }
+
+  if (APP_CONFIG.MODE === 'firebase' && navigator.onLine) {
+    try {
+      await runTransaction(db, async (tx) => {
+        const busRef = doc(db, 'buses', code);
+        const busSnap = await tx.get(busRef);
+        if (!busSnap.exists() || busSnap.data()?.active === false) {
+          throw new Error(`Bus ${code} is unavailable for QR ticket booking.`);
+        }
+        if (busSnap.data()?.bookingMode !== 'Walk-In') {
+          throw new Error('QR ticket booking is only available for Walk-In buses.');
+        }
+        const bookingRef = doc(db, 'ticketBookings', bookingId);
+        const lookupRef = doc(db, 'ticketLookups', bookingId);
+        tx.set(bookingRef, bookingPayload);
+        tx.set(lookupRef, {
+          ticketKey: bookingId,
+          busNumber: code,
+          sourceType: bus.type === 'Private' ? 'private' : 'govt',
+          active: true,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      });
+    } catch (error) {
+      if (/only available for Walk-In|unavailable/i.test(error?.message || '')) {
+        throw error;
+      }
+      handleFirestoreError(error, OperationType.WRITE, `ticketBookings/${bookingId}`);
+    }
+  }
+
+  const clientBooking = {
+    ...bookingPayload,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  setState((draft) => {
+    draft.ticketBookings = upsertByKey(draft.ticketBookings || [], clientBooking, 'bookingId');
+    if (bus.type === 'Private') {
+      draft.privateBookings = upsertByKey(
+        draft.privateBookings || [],
+        { busNumber: code, referenceId: bookingId, passengerName: cleanName },
+        'referenceId'
+      );
+    } else {
+      draft.govtTicketFeed = upsertByKey(
+        draft.govtTicketFeed || [],
+        { busNumber: code, ticketId: bookingId, passengerName: cleanName },
+        'ticketId'
+      );
+    }
+    return draft;
+  });
+
+  addSavedBooking(clientBooking);
+  savePassengerSession({
+    ticketNumber: bookingId,
+    busNumber: code,
+    busDisplayCode: bus.displayCode || code,
+    busType: bus.type || 'Government',
+    origin: bus.origin,
+    destination: bus.destination,
+    departureTime: bus.departureTime || '',
+    passengerName: cleanName,
+    travelDate: dateStr,
+    boardingStop: cleanBoarding,
+    dropStop: cleanDrop,
+    seatNumbers: [],
+    seatCount: count,
+    bookingChannel: 'qr-walkin',
     farePerSeat,
     totalFare,
     sourceType: bus.type === 'Private' ? 'private' : 'govt',

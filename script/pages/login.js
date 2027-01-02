@@ -39,12 +39,41 @@ export function renderUnifiedLoginCard({
   let activeRole = ROLES.some((r) => r.id === defaultRole) ? defaultRole : 'passenger';
   let authMethod = 'password'; // 'password' | 'otp'
   let errorMsg = '';
+  let errorTitle = '';
+  let errorVariant = 'danger';
   let unauthorizedEmail = '';
   let showPassword = false;
   let showBusFallback = false;
   let emailDraft = '';
   let otpSentToEmail = '';
   let shakeTargetId = '';
+
+  const applyLoginError = (err, fallbackMsg) => {
+    if (err?.code === 'DRIVER_BUS_MOVING') {
+      unauthorizedEmail = '';
+      errorVariant = 'warning';
+      errorTitle = 'Login Blocked — Bus Is Moving';
+      errorMsg =
+        err.message ||
+        'Drivers cannot log in while the bus is moving. Please park safely before signing in.';
+      showToast({
+        title: errorTitle,
+        message: errorMsg,
+        type: 'warning',
+      });
+      return;
+    }
+    errorVariant = 'danger';
+    errorTitle = '';
+    if (
+      err?.code === 'UNAUTHORIZED_ADMIN' ||
+      err?.code === 'UNAUTHORIZED_STAFF' ||
+      err?.code === 'INACTIVE_STAFF'
+    ) {
+      unauthorizedEmail = err.email || auth.currentUser?.email || '';
+    }
+    errorMsg = err?.message || fallbackMsg;
+  };
 
   const goToPassengerBus = (busNumber) => {
     const encoded = encodeURIComponent(normalizeBusNumber(busNumber));
@@ -240,9 +269,12 @@ export function renderUnifiedLoginCard({
         ).join('')}
       </div>
 
-      <div id="unified-login-err" class="alert alert--danger mt-3" role="alert" ${errorMsg ? '' : 'hidden'}>
-        ${icons.xCircle(17)}
-        <span>${escapeHtml(errorMsg)}</span>
+      <div id="unified-login-err" class="alert ${errorVariant === 'warning' ? 'alert--warning' : 'alert--danger'} mt-3" role="alert" ${errorMsg ? '' : 'hidden'}>
+        ${errorVariant === 'warning' ? icons.alert(18) : icons.xCircle(17)}
+        <div>
+          ${errorTitle ? `<div class="font-semibold" style="margin-bottom:2px;">${escapeHtml(errorTitle)}</div>` : ''}
+          <span>${escapeHtml(errorMsg)}</span>
+        </div>
       </div>
 
       ${
@@ -302,6 +334,8 @@ export function renderUnifiedLoginCard({
       tab.addEventListener('click', () => {
         activeRole = tab.dataset.loginRole;
         errorMsg = '';
+        errorTitle = '';
+        errorVariant = 'danger';
         unauthorizedEmail = '';
         otpSentToEmail = '';
         render();
@@ -481,14 +515,7 @@ export function renderUnifiedLoginCard({
             navigate('#/staff');
           }
         } catch (err) {
-          if (
-            err?.code === 'UNAUTHORIZED_ADMIN' ||
-            err?.code === 'UNAUTHORIZED_STAFF' ||
-            err?.code === 'INACTIVE_STAFF'
-          ) {
-            unauthorizedEmail = err.email || '';
-          }
-          errorMsg = err?.message || 'Sign-in failed.';
+          applyLoginError(err, 'Sign-in failed.');
           shakeTargetId = 'email-signin-btn';
           render();
         }
@@ -559,14 +586,7 @@ export function renderUnifiedLoginCard({
             navigate('#/staff');
           }
         } catch (err) {
-          if (
-            err?.code === 'UNAUTHORIZED_ADMIN' ||
-            err?.code === 'UNAUTHORIZED_STAFF' ||
-            err?.code === 'INACTIVE_STAFF'
-          ) {
-            unauthorizedEmail = err.email || '';
-          }
-          errorMsg = err?.message || 'Unable to verify that code or link.';
+          applyLoginError(err, 'Unable to verify that code or link.');
           shakeTargetId = 'verify-otp-btn';
           render();
         }
@@ -605,14 +625,7 @@ export function renderUnifiedLoginCard({
             navigate('#/staff');
           }
         } catch (err) {
-          if (
-            err?.code === 'UNAUTHORIZED_ADMIN' ||
-            err?.code === 'UNAUTHORIZED_STAFF' ||
-            err?.code === 'INACTIVE_STAFF'
-          ) {
-            unauthorizedEmail = err.email || auth.currentUser?.email || '';
-          }
-          errorMsg = err?.message || 'Sign-in failed.';
+          applyLoginError(err, 'Sign-in failed.');
           shakeTargetId = btnEl?.id || '';
           render();
         }

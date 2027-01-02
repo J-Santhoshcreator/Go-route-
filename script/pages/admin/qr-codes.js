@@ -167,7 +167,7 @@ export function renderQrCodesPage(root, navigate) {
       'qr-codes',
       `
         <div class="a-toolbar">
-          <p class="text-sm text-muted">Each QR code uniquely identifies its assigned bus for passenger lookup. Upload a custom QR photo or use the auto-generated bus QR.</p>
+          <p class="text-sm text-muted">Each QR code uniquely identifies its assigned bus. <strong>QR ticket booking is only for Walk-In buses</strong> (passengers scan, enter their stops, and pay online). Reserved Booking buses use QR codes for live bus tracking.</p>
         </div>
 
         <div class="qr-grid">

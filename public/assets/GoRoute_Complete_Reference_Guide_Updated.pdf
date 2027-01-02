@@ -1,0 +1,1355 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [7 0 R 9 0 R 11 0 R 13 0 R 15 0 R] /Count 5 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>
+endobj
+6 0 obj
+<< /Length 10188 >>
+stream
+0.090 0.212 0.365 rg
+0.00 675.89 595.28 166.00 re f
+0.141 0.525 0.325 rg
+0.00 671.89 595.28 4.00 re f
+0.729 0.808 0.910 rg
+BT /F2 7.80 Tf 36.00 805.89 Td (UPDATED PROJECT & FILE REFERENCE GUIDE) Tj ET
+1.000 1.000 1.000 rg
+BT /F2 30.00 Tf 36.00 767.89 Td (Go Route) Tj ET
+0.859 0.918 0.996 rg
+BT /F2 11.20 Tf 36.00 745.89 Td (Smart Bus Tracking, Seat Booking & Passenger Assistance Platform) Tj ET
+0.824 0.878 0.949 rg
+BT /F1 8.20 Tf 36.00 725.89 Td (Complete updated documentation based on your earlier 6-page PDF plus every new feature and refactor added afterward - organized) Tj ET
+0.824 0.878 0.949 rg
+BT /F1 8.20 Tf 36.00 714.69 Td (strictly into Frontend, Backend, Others, Security, and Technologies Used.) Tj ET
+0.949 0.808 0.471 rg
+BT /F2 7.80 Tf 36.00 687.89 Td (Developer: Santhosh J   |   147 Files Documented   |   Zero Secrets Included) Tj ET
+0.50 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 631.89 124.82 36.00 re B
+0.141 0.357 0.561 rg
+36.00 665.69 124.82 2.20 re f
+0.090 0.212 0.365 rg
+BT /F2 13.50 Tf 87.15 648.39 Td (101) Tj ET
+0.392 0.455 0.545 rg
+BT /F1 6.80 Tf 76.68 637.89 Td (Frontend Files) Tj ET
+0.50 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+168.82 631.89 124.82 36.00 re B
+0.141 0.525 0.325 rg
+168.82 665.69 124.82 2.20 re f
+0.090 0.212 0.365 rg
+BT /F2 13.50 Tf 223.72 648.39 Td (31) Tj ET
+0.392 0.455 0.545 rg
+BT /F1 6.80 Tf 209.88 637.89 Td (Backend Files) Tj ET
+0.50 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+301.64 631.89 124.82 36.00 re B
+0.141 0.357 0.561 rg
+301.64 665.69 124.82 2.20 re f
+0.090 0.212 0.365 rg
+BT /F2 13.50 Tf 356.54 648.39 Td (15) Tj ET
+0.392 0.455 0.545 rg
+BT /F1 6.80 Tf 332.12 637.89 Td (Config / Rules / Docs) Tj ET
+0.50 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+434.46 631.89 124.82 36.00 re B
+0.090 0.212 0.365 rg
+434.46 665.69 124.82 2.20 re f
+0.090 0.212 0.365 rg
+BT /F2 13.50 Tf 479.98 648.39 Td (1,066) Tj ET
+0.392 0.455 0.545 rg
+BT /F1 6.80 Tf 466.45 637.89 Td (Firestore Rule Lines) Tj ET
+0.141 0.357 0.561 rg
+36.00 589.89 3.20 22.00 re f
+0.090 0.212 0.365 rg
+BT /F2 12.20 Tf 45.00 601.89 Td (1. What Go Route Does) Tj ET
+0.392 0.455 0.545 rg
+BT /F1 7.60 Tf 45.00 590.89 Td (Three role-separated portals synchronized in real time) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 8.00 Tf 36.00 573.89 Td (Go Route connects passengers, onboard bus crews \(drivers and conductors\), and fleet administrators in one platform. It now supports both Online) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 8.00 Tf 36.00 563.09 Td (Booking coaches and Walk-In \(non-booking\) District, Inter-District, and Inter-State government/private buses.) Tj ET
+0.45 w
+0.796 0.835 0.882 RG
+0.945 0.961 0.976 rg
+36.00 502.29 523.28 55.00 re B
+0.141 0.357 0.561 rg
+36.00 502.29 3.00 55.00 re f
+0.090 0.212 0.365 rg
+BT /F2 8.50 Tf 47.00 544.29 Td (Passenger Portal \(index.html / #/\)) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.60 Tf 47.00 533.29 Td (Ticket/booking lookup, camera QR scan, corridor stop-to-stop search \(Booking & Walk-In buses\), live OpenStreetMap tracking with Gemini AI) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.60 Tf 47.00 523.29 Td (Auto-Locate fallback, atomic seat booking with Razorpay Checkout, time-based post-booking cancellation & refund calculator, extra-time requests,) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.60 Tf 47.00 513.29 Td (emergency alerts, and footer links for Feedback, Contact, and Developer credit \(Santhosh J\).) Tj ET
+0.45 w
+0.796 0.835 0.882 RG
+0.945 0.961 0.976 rg
+36.00 441.79 523.28 55.00 re B
+0.141 0.357 0.561 rg
+36.00 441.79 3.00 55.00 re f
+0.090 0.212 0.365 rg
+BT /F2 8.50 Tf 47.00 483.79 Td (Staff Portal \(staff.html / #/staff\)) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.60 Tf 47.00 472.79 Td (Protected crew workspace scoped strictly to each staff member's assigned bus type and bus number. Includes live GPS broadcasting, live Crowd &) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.60 Tf 47.00 462.79 Td (Seat Availability \(only for Walk-In buses, hidden for Booking buses\), Extra-Time and Emergency inboxes, ticket verification list \(manual Issue Ticket) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.60 Tf 47.00 452.79 Td (removed\), and crew profile management.) Tj ET
+0.45 w
+0.796 0.835 0.882 RG
+0.925 0.973 0.945 rg
+36.00 381.29 523.28 55.00 re B
+0.141 0.525 0.325 rg
+36.00 381.29 3.00 55.00 re f
+0.090 0.212 0.365 rg
+BT /F2 8.50 Tf 47.00 423.29 Td (Admin Portal \(admin.html / #/admin\)) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.60 Tf 47.00 412.29 Td (Complete fleet control center: Buses CRUD, Drivers & Conductors CRUD, reusable Intermediate Stops editor \(between Start and Destination with) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.60 Tf 47.00 402.29 Td (km & ETA\), QR photo/SVG manager, crew scheduling conflict checks, Ticket Bookings & Cancel/Refund management, Live Database view, Support) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.60 Tf 47.00 392.29 Td (Inbox, and admin-only AI Route Checker & Rearranger \(results stored in /routeAudits and hidden from passengers\).) Tj ET
+0.141 0.357 0.561 rg
+36.00 347.79 3.20 22.00 re f
+0.090 0.212 0.365 rg
+BT /F2 12.20 Tf 45.00 359.79 Td (2. What Was Added After the Earlier PDF) Tj ET
+0.392 0.455 0.545 rg
+BT /F1 7.60 Tf 45.00 348.79 Td (Key upgrades since the previous 6-page guide \(58 files -> 147 files\)) Tj ET
+0.090 0.212 0.365 rg
+36.00 321.79 523.28 18.00 re f
+1.000 1.000 1.000 rg
+BT /F2 7.40 Tf 41.50 328.09 Td (Area) Tj ET
+1.000 1.000 1.000 rg
+BT /F2 7.40 Tf 167.09 328.09 Td (Earlier PDF) Tj ET
+1.000 1.000 1.000 rg
+BT /F2 7.40 Tf 313.61 328.09 Td (Current Updated Project) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 304.49 523.28 17.30 re B
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 41.50 311.29 Td (Folder Refactor) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 167.09 311.29 Td (Flat css/ \(6\) and js/ \(17\)) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 311.29 Td (Modular template/ \(28 HTML\), style/ \(16 CSS\), script/ \(52 JS\)) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 277.89 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 41.50 293.99 Td (Ticket Cancellation) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 167.09 293.99 Td (Not included) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 293.99 Td (Shared time-based refund tiers \(100% / 75% / 50% / 25% / 0%\)) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 284.69 Td (post-booking & in Admin Bookings) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 251.29 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 41.50 267.39 Td (Walk-In / Non-Booking) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 167.09 267.39 Td (Booking buses only) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 267.39 Td (Added Booking vs. Walk-In modes, District/Inter-District/Inter-State) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 258.09 Td (scopes & crowd levels) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 224.69 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 41.50 240.79 Td (Passenger Header/Footer) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 167.09 240.79 Td (My Tickets, Feedback, Contact in header) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 240.79 Td (Removed My Tickets from header/overview; moved Feedback & Contact) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 231.49 Td (to footer) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 198.09 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 41.50 214.19 Td (Staff Bus Scoping) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 167.09 214.19 Td (General lists + Issue Ticket form) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 214.19 Td (Strictly assigned bus only; crowd toggle only for Walk-In; Issue Ticket) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 204.89 Td (removed) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 171.49 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 41.50 187.59 Td (Admin Stops Editor) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 167.09 187.59 Td (Basic stop list) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 187.59 Td (Reusable Start -> Intermediate -> End editor with km & ETA + quick pin) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 178.29 Td (button per bus) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 144.89 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 41.50 160.99 Td (Admin-Only AI Routes) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 167.09 160.99 Td (Not present) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 160.99 Td (AI Check Route & Distance + AI Rearrange & Distance saved in) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 151.69 Td (admin-only /routeAudits) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 118.29 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 41.50 134.39 Td (Python Flask Backend) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 167.09 134.39 Td (14 legacy files) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 134.39 Td (Expanded to 27 modular app/ files + google-genai + 16 unit tests mirroring) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 125.09 Td (all AI APIs) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 91.69 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 41.50 107.79 Td (Cyber-Deception Defense) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 167.09 107.79 Td (Basic 404 blocks) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 107.79 Td (Honeypot decoy traps, exploit/scanner blocks, tarpit delays, cooldown) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 98.49 Td (locks \(Node & Python\)) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 65.09 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 41.50 81.19 Td (Code Readability) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 167.09 81.19 Td (Compact expressions) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 81.19 Td (Plain-English comments on all 28 HTML, 16 CSS, store.js + simplified) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 71.89 Td (Python/JS helpers) Tj ET
+0.796 0.835 0.882 RG 0.45 w
+36.00 32.00 m 559.28 32.00 l S
+0.392 0.455 0.545 rg
+BT /F1 7.00 Tf 36.00 20.50 Td (Go Route Complete Updated Project & File Guide  |  Developer: Santhosh J  |  Private Guide \(No Secrets\)) Tj ET
+BT /F1 7.00 Tf 523.48 20.50 Td (Page 1 of 5) Tj ET
+endstream
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 6 0 R >>
+endobj
+8 0 obj
+<< /Length 11532 >>
+stream
+0.090 0.212 0.365 rg
+0.00 805.89 595.28 36.00 re f
+0.141 0.525 0.325 rg
+0.00 803.39 595.28 2.50 re f
+1.000 1.000 1.000 rg
+BT /F2 8.00 Tf 36.00 819.89 Td (GO ROUTE  |  Complete Updated Project & File Reference) Tj ET
+0.843 0.886 0.941 rg
+BT /F1 7.20 Tf 437.21 819.89 Td (Frontend | Backend | Others | Security) Tj ET
+0.141 0.357 0.561 rg
+36.00 759.89 3.20 22.00 re f
+0.090 0.212 0.365 rg
+BT /F2 12.20 Tf 45.00 771.89 Td (3. Navigation Bars, Sign-In & Feature Workflows) Tj ET
+0.392 0.455 0.545 rg
+BT /F1 7.60 Tf 45.00 760.89 Td (Updated UI structure across Passenger, Staff, and Admin) Tj ET
+0.141 0.357 0.561 rg
+38.00 745.29 3.00 3.00 re f
+0.090 0.212 0.365 rg
+BT /F2 7.80 Tf 46.00 744.09 Td (Passenger Header \(.p-header\):) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.80 Tf 164.13 744.09 Td (Sticky bar with Go Route logo + Find Bus \(#/\), Book Ticket \(#/book\), and Privacy \(#/privacy\). My Tickets was) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.80 Tf 46.00 733.49 Td (removed from header & overview; Manage / Cancel Ticket shows only after a passenger books a ticket.) Tj ET
+0.141 0.357 0.561 rg
+38.00 721.89 3.00 3.00 re f
+0.090 0.212 0.365 rg
+BT /F2 7.80 Tf 46.00 720.69 Td (Passenger Footer \(.p-footer\):) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.80 Tf 158.48 720.69 Td (Displays 'Developed by Santhosh J' with Feedback \(#/feedback\) and Contact \(#/contact\) moved out of the header.) Tj ET
+0.141 0.357 0.561 rg
+38.00 709.09 3.00 3.00 re f
+0.090 0.212 0.365 rg
+BT /F2 7.80 Tf 46.00 707.89 Td (Bus Bottom Bar \(.p-bnav\):) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.80 Tf 148.06 707.89 Td (Shown only on active bus views \(#/bus/:busNumber/*\) with Overview, Location, Extra Time, Status, and Emergency) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.80 Tf 46.00 697.29 Td (tabs.) Tj ET
+0.141 0.357 0.561 rg
+38.00 685.69 3.00 3.00 re f
+0.090 0.212 0.365 rg
+BT /F2 7.80 Tf 46.00 684.49 Td (Time-Based Refund Policy:) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.80 Tf 151.99 684.49 Td (24+ hrs: 100% return | 12-24 hrs: 75% | 4-12 hrs: 50% | 2-4 hrs: 25% | <2 hrs or departed: 0%. Identical calculation) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.80 Tf 46.00 673.89 Td (shown to passengers post-booking and to admins.) Tj ET
+0.141 0.357 0.561 rg
+38.00 662.29 3.00 3.00 re f
+0.090 0.212 0.365 rg
+BT /F2 7.80 Tf 46.00 661.09 Td (Staff Header \(.s-header\):) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.80 Tf 141.58 661.09 Td (Dashboard, Extra-Time, Emergencies, Verification, Profile, Passenger View, Sign Out - scoped strictly to the assigned) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.80 Tf 46.00 650.49 Td (bus type and bus number.) Tj ET
+0.141 0.357 0.561 rg
+38.00 638.89 3.00 3.00 re f
+0.090 0.212 0.365 rg
+BT /F2 7.80 Tf 46.00 637.69 Td (Admin Sidebar \(.a-sidebar\):) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.80 Tf 152.85 637.69 Td (Dashboard, Database, Buses, Drivers, Conductors, Routes, QR Codes, Assignments, Bookings, and Contact) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.80 Tf 46.00 627.09 Td (Messages \(collapses to mobile drawer\).) Tj ET
+0.141 0.357 0.561 rg
+36.00 594.09 3.20 22.00 re f
+0.090 0.212 0.365 rg
+BT /F2 12.20 Tf 45.00 606.09 Td (4. Frontend Files \(101 Files\)) Tj ET
+0.392 0.455 0.545 rg
+BT /F1 7.60 Tf 45.00 595.09 Td (HTML shells, semantic templates, modular CSS, and ES6+ JavaScript) Tj ET
+0.141 0.357 0.561 rg
+BT /F2 8.90 Tf 36.00 572.09 Td (4.1 HTML5 Portal Entry Shells & Icons \(5 files\)) Tj ET
+0.090 0.212 0.365 rg
+36.00 548.09 523.28 18.00 re f
+1.000 1.000 1.000 rg
+BT /F2 7.40 Tf 41.50 554.39 Td (File Path) Tj ET
+1.000 1.000 1.000 rg
+BT /F2 7.40 Tf 193.25 554.39 Td (Purpose & Contents) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 521.49 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 537.99 Td (index.html) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 193.25 537.59 Td (Main Passenger Portal shell: SEO tags, Bootstrap 5, Leaflet, CSS imports, header/footer, overlays,) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 193.25 528.29 Td (script/main.js.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 504.19 523.28 17.30 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 511.39 Td (staff.html) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 193.25 510.99 Td (Staff Portal shell: Operations login gate, Bootstrap 5, staff CSS, overlays, script/main.js.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 486.89 523.28 17.30 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 494.09 Td (admin.html) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 193.25 493.69 Td (Admin Portal shell: Fleet Admin login gate, Bootstrap 5, admin CSS, overlays, script/main.js.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 469.59 523.28 17.30 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 476.79 Td (favicon.ico) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 193.25 476.39 Td (Root browser tab icon for Go Route.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 452.29 523.28 17.30 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 459.49 Td (public/favicon.ico) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 193.25 459.09 Td (Static public favicon copy bundled into dist/ on production build.) Tj ET
+0.141 0.357 0.561 rg
+BT /F2 8.90 Tf 36.00 431.79 Td (4.2 Semantic HTML Page Templates \(template/ - 28 files\)) Tj ET
+0.090 0.212 0.365 rg
+36.00 407.79 523.28 18.00 re f
+1.000 1.000 1.000 rg
+BT /F2 7.40 Tf 41.50 414.09 Td (Folder / Files) Tj ET
+1.000 1.000 1.000 rg
+BT /F2 7.40 Tf 276.49 414.09 Td (Count) Tj ET
+1.000 1.000 1.000 rg
+BT /F2 7.40 Tf 313.61 414.09 Td (Purpose \(Plain-English Comments Included\)) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 353.29 523.28 54.50 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 397.69 Td (template/passenger/) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 388.39 Td (lookup.html, bus-overview.html, live-location.html,) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 379.09 Td (book-ticket.html, extra-time.html,) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 369.79 Td (request-status.html, emergency.html, feedback.html,) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 360.49 Td (contact.html, privacy.html, not-found.html) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 283.12 397.29 Td (11) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 397.29 Td (Passenger screen markup for lookup, corridor results, live map, seat) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 387.99 Td (coach booking, post-booking requests, emergencies, footer) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 378.69 Td (feedback/contact, privacy, and 404.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 308.09 523.28 45.20 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 343.19 Td (template/staff/) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 333.89 Td (login.html, dashboard.html, extra-time-inbox.html,) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 324.59 Td (emergencies-inbox.html, verification.html,) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 315.29 Td (profile.html) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 285.14 342.79 Td (6) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 342.79 Td (Staff operations markup scoped to the assigned bus \(GPS broadcaster,) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 333.49 Td (Walk-In crowd status, inboxes, verification, and crew profile\).) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 253.59 523.28 54.50 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 297.99 Td (template/admin/) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 288.69 Td (login.html, dashboard.html, database.html,) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 279.39 Td (buses.html, drivers.html, conductors.html,) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 270.09 Td (routes.html, qr-codes.html, assignments.html,) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 260.79 Td (bookings.html, messages.html) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 283.12 297.59 Td (11) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 297.59 Td (Admin fleet portal markup for KPIs, database view, CRUD tables, route) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 288.29 Td (stop editor, AI route checks, QR cards, crew assignments, bookings, and) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 278.99 Td (support inbox.) Tj ET
+0.141 0.357 0.561 rg
+BT /F2 8.90 Tf 36.00 233.09 Td (4.3 Modular CSS3 Stylesheets \(style/ - 16 files\)) Tj ET
+0.090 0.212 0.365 rg
+36.00 209.09 523.28 18.00 re f
+1.000 1.000 1.000 rg
+BT /F2 7.40 Tf 41.50 215.39 Td (Folder / Files) Tj ET
+1.000 1.000 1.000 rg
+BT /F2 7.40 Tf 276.49 215.39 Td (Count) Tj ET
+1.000 1.000 1.000 rg
+BT /F2 7.40 Tf 313.61 215.39 Td (Purpose \(Plain-English Comments Included\)) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 173.19 523.28 35.90 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 198.99 Td (style/core/) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 189.69 Td (tokens.css, base.css, components.css) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 285.14 198.59 Td (3) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 198.59 Td (Central color/font/spacing tokens \(#17365D navy, #245B8F blue, #248653) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 189.29 Td (green\), base resets, accessibility, buttons, cards, badges, tables, modals,) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 179.99 Td (and toasts.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 127.99 523.28 45.20 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 163.09 Td (style/passenger/) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 153.79 Td (layout.css, lookup.css, bus-overview.css,) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 144.49 Td (live-location.css, requests-emergency.css,) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 135.19 Td (booking.css, feedback-404.css) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 285.14 162.69 Td (7) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 162.69 Td (Passenger header/footer, bottom nav, login hero, bus overview track,) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 153.39 Td (Leaflet split map, AI estimate badges, seat coach grid,) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 144.09 Td (cancellation/feedback, and 404.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 101.39 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 117.89 Td (style/staff/) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 108.59 Td (layout.css, dashboard.css, inbox.css) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 285.14 117.49 Td (3) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 117.49 Td (Staff navy header, KPI strip, GPS panel, Walk-In crowd controls, inbox) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 108.19 Td (filters, and ticket verification cards.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 74.79 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 91.29 Td (style/admin/) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 81.99 Td (layout.css, dashboard.css, management.css) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 285.14 90.89 Td (3) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 90.89 Td (Admin floating sidebar, mobile drawer, KPI cards, toolbars, detailed) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 81.59 Td (intermediate stop editor rows, and QR preview grid.) Tj ET
+0.796 0.835 0.882 RG 0.45 w
+36.00 32.00 m 559.28 32.00 l S
+0.392 0.455 0.545 rg
+BT /F1 7.00 Tf 36.00 20.50 Td (Go Route Complete Updated Project & File Guide  |  Developer: Santhosh J  |  Private Guide \(No Secrets\)) Tj ET
+BT /F1 7.00 Tf 523.48 20.50 Td (Page 2 of 5) Tj ET
+endstream
+endobj
+9 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 8 0 R >>
+endobj
+10 0 obj
+<< /Length 11410 >>
+stream
+0.090 0.212 0.365 rg
+0.00 805.89 595.28 36.00 re f
+0.141 0.525 0.325 rg
+0.00 803.39 595.28 2.50 re f
+1.000 1.000 1.000 rg
+BT /F2 8.00 Tf 36.00 819.89 Td (GO ROUTE  |  Complete Updated Project & File Reference) Tj ET
+0.843 0.886 0.941 rg
+BT /F1 7.20 Tf 437.21 819.89 Td (Frontend | Backend | Others | Security) Tj ET
+0.141 0.357 0.561 rg
+BT /F2 8.90 Tf 36.00 773.89 Td (4.4 JavaScript Bootstrap & Core Modules \(script/ - 16 files\)) Tj ET
+0.090 0.212 0.365 rg
+36.00 749.89 523.28 18.00 re f
+1.000 1.000 1.000 rg
+BT /F2 7.40 Tf 41.50 756.19 Td (File Path) Tj ET
+1.000 1.000 1.000 rg
+BT /F2 7.40 Tf 203.72 756.19 Td (Purpose & Contents) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 723.29 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 739.79 Td (script/main.js) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 203.72 739.39 Td (Central startup & hash router \(#/, #/book, #/bus/*, #/staff/*, #/admin/*\), auth restore, offline banner, live) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 203.72 730.09 Td (notifications.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 705.99 523.28 17.30 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 713.19 Td (script/pages/login.js) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 203.72 712.79 Td (Unified role sign-in card: Passenger lookup/QR, Staff/Admin password, reset, email link, Google Sign-In.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 688.69 523.28 17.30 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 695.89 Td (script/core/config.js) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 203.72 695.49 Td (Global constants, Firebase mode flag, localStorage key, support contact metadata.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 671.39 523.28 17.30 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 678.59 Td (script/core/firebase.js) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 203.72 678.19 Td (Initializes Firebase Auth & named Firestore DB \(ai-studio-goroute-2bbd831f-68c4-4c64-9cff-6fb6628f446b\).) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 654.09 523.28 17.30 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 661.29 Td (script/core/store.js) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 203.72 660.89 Td (In-memory reactive state store; strips admin-only routeAudits before writing cache to localStorage.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 627.49 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 643.99 Td (script/core/api.js) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 203.72 643.59 Td (Firestore CRUD, atomic bookTicketAtomic\(\), cancellation/refund updates, adminCheckRouteWithAi\(\),) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 203.72 634.29 Td (adminRearrangeRouteWithAi\(\), adminApplyRearrangedRoute\(\).) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 610.19 523.28 17.30 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 617.39 Td (script/core/realtime.js) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 203.72 616.99 Td (Bounded Firestore onSnapshot listeners for GPS locations, seat locks, staff queues, and admin tables.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 592.89 523.28 17.30 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 600.09 Td (script/core/transit.js) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 203.72 599.69 Td (Booking vs. Walk-In bus modes, District/Inter-District/Inter-State scopes, occupancy levels, corridor finder.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 575.59 523.28 17.30 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 582.79 Td (script/core/cancellation.js) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 203.72 582.39 Td (Shared time-based cancellation refund tiers and HTML breakdown renderer \(simplified if/else helpers\).) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 558.29 523.28 17.30 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 565.49 Td (script/core/payments.js) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 203.72 565.09 Td (Client Razorpay Checkout loader, order creation, signature check, retry, and automatic refund trigger.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 540.99 523.28 17.30 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 548.19 Td (script/core/email.js) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 203.72 547.79 Td (Client helper calling server Resend email routes \(receipts, cancellation, welcome, thank-you, alerts\).) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 523.69 523.28 17.30 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 530.89 Td (script/core/ai-auto-locate.js) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 203.72 530.49 Td (Client helper calling /api/ai/auto-locate with 30s cache when staff onboard GPS is offline.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 506.39 523.28 17.30 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 513.59 Td (script/core/ui.js) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 203.72 513.19 Td (Accessible modals, confirm dialogs, loading buttons, toasts, QR SVG generator, Leaflet map fallback.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 489.09 523.28 17.30 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 496.29 Td (script/core/icons.js) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 203.72 495.89 Td (Clean inline SVG icon library \(zero emojis\), including shield and sparkles for AI admin controls.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 471.79 523.28 17.30 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 478.99 Td (script/core/utils.js) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 203.72 478.59 Td (escapeHtml\(\) XSS escaping, isSafeImageUrl\(\), bus/ticket normalizers, date formatters, contact masking.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 454.49 523.28 17.30 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 461.69 Td (script/core/demo-data.js) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 203.72 461.29 Td (Initial seed and offline fallback dataset \(routes, stops, buses, crew\).) Tj ET
+0.141 0.357 0.561 rg
+BT /F2 8.90 Tf 36.00 433.99 Td (4.5 Portal Page Controllers \(script/pages/ - 36 files\)) Tj ET
+0.090 0.212 0.365 rg
+36.00 409.99 523.28 18.00 re f
+1.000 1.000 1.000 rg
+BT /F2 7.40 Tf 41.50 416.29 Td (Folder / Files) Tj ET
+1.000 1.000 1.000 rg
+BT /F2 7.40 Tf 276.49 416.29 Td (Count) Tj ET
+1.000 1.000 1.000 rg
+BT /F2 7.40 Tf 313.61 416.29 Td (Key Responsibilities) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 346.19 523.28 63.80 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 399.89 Td (script/pages/passenger/) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 390.59 Td (index.js, shared.js, lookup.js, corridor.js,) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 381.29 Td (bus-overview.js, live-location.js, book-ticket.js,) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 371.99 Td (my-tickets.js, extra-time.js, request-status.js,) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 362.69 Td (emergency.js, feedback.js, contact.js, privacy.js,) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 353.39 Td (not-found.js) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 283.12 399.49 Td (15) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 399.49 Td (Bus/corridor lookup, QR scan, live map + AI fallback, 32-seat atomic) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 390.19 Td (booking + Razorpay, post-booking Manage/Cancel Ticket, extra-time &) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 380.89 Td (emergency forms, footer Feedback & Contact, Privacy, 404.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 300.99 523.28 45.20 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 336.09 Td (script/pages/staff/) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 326.79 Td (index.js, shared.js, login.js, dashboard.js,) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 317.49 Td (extra-time-inbox.js, emergencies-inbox.js,) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 308.19 Td (verification.js, profile.js) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 285.14 335.69 Td (8) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 335.69 Td (Crew login, live GPS sharing, Walk-In-only crowd toggle, bus-scoped) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 326.39 Td (request/emergency inboxes, bus-scoped passenger verification list \(no) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 317.09 Td (Issue Ticket form\), profile.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 246.49 523.28 54.50 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 290.89 Td (script/pages/admin/) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 281.59 Td (index.js, shared.js, login.js, dashboard.js,) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 272.29 Td (database.js, buses.js, drivers.js, conductors.js,) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 262.99 Td (routes.js, qr-codes.js, assignments.js, bookings.js,) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 253.69 Td (messages.js) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 283.12 290.49 Td (13) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 290.49 Td (KPIs, database inspector, CRUD for buses/crew/routes, reusable) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 281.19 Td (intermediate stops editor, AI Check & AI Rearrange \(preview modal +) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 271.89 Td (bulk\), QR manager, crew overlap checks, cancel/refund bookings,) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 262.59 Td (messages.) Tj ET
+0.141 0.357 0.561 rg
+36.00 211.99 3.20 22.00 re f
+0.090 0.212 0.365 rg
+BT /F2 12.20 Tf 45.00 223.99 Td (5. Backend Files \(31 Files\)) Tj ET
+0.392 0.455 0.545 rg
+BT /F1 7.60 Tf 45.00 212.99 Td (Primary Node.js + Express server and optional self-hosted Python Flask backend) Tj ET
+0.141 0.357 0.561 rg
+BT /F2 8.90 Tf 36.00 189.99 Td (5.1 Primary Node.js + Express 5 Server \(Active in AI Studio - 1 file\)) Tj ET
+0.090 0.212 0.365 rg
+36.00 165.99 523.28 18.00 re f
+1.000 1.000 1.000 rg
+BT /F2 7.40 Tf 41.50 172.29 Td (File Path) Tj ET
+1.000 1.000 1.000 rg
+BT /F2 7.40 Tf 167.09 172.29 Td (Purpose & Endpoints) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 111.49 523.28 54.50 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 155.89 Td (server.ts) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 146.59 Td (\(2,587 lines\)) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 167.09 155.49 Td (Runs on port 3000 \(dev: tsx server.ts, start: node server.ts\). Mounts Vite middleware \(dev\) / dist/ static build \(prod\).) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 167.09 146.19 Td (APIs: /api/health | /api/payments/config, razorpay/order, razorpay/verify, refund | /api/email/config,) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 167.09 136.89 Td (booking-confirmation, booking-cancellation, welcome, thank-you, contact-confirmation, emergency-alert | /api/ai/status,) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 167.09 127.59 Td (auto-locate, check-route \(admin\), rearrange-route \(admin\).) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 167.09 118.29 Td (Includes proxy-trusted rate limits, HMAC refund tokens, strict 404 guards, and cyber-deception defense.) Tj ET
+0.796 0.835 0.882 RG 0.45 w
+36.00 32.00 m 559.28 32.00 l S
+0.392 0.455 0.545 rg
+BT /F1 7.00 Tf 36.00 20.50 Td (Go Route Complete Updated Project & File Guide  |  Developer: Santhosh J  |  Private Guide \(No Secrets\)) Tj ET
+BT /F1 7.00 Tf 523.48 20.50 Td (Page 3 of 5) Tj ET
+endstream
+endobj
+11 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 10 0 R >>
+endobj
+12 0 obj
+<< /Length 11921 >>
+stream
+0.090 0.212 0.365 rg
+0.00 805.89 595.28 36.00 re f
+0.141 0.525 0.325 rg
+0.00 803.39 595.28 2.50 re f
+1.000 1.000 1.000 rg
+BT /F2 8.00 Tf 36.00 819.89 Td (GO ROUTE  |  Complete Updated Project & File Reference) Tj ET
+0.843 0.886 0.941 rg
+BT /F1 7.20 Tf 437.21 819.89 Td (Frontend | Backend | Others | Security) Tj ET
+0.141 0.357 0.561 rg
+BT /F2 8.90 Tf 36.00 773.89 Td (5.2 Optional Python Flask + Socket.IO Backend \(app/, tests/ - 30 files\)) Tj ET
+0.090 0.212 0.365 rg
+36.00 749.89 523.28 18.00 re f
+1.000 1.000 1.000 rg
+BT /F2 7.40 Tf 41.50 756.19 Td (File / Module) Tj ET
+1.000 1.000 1.000 rg
+BT /F2 7.40 Tf 276.49 756.19 Td (Count) Tj ET
+1.000 1.000 1.000 rg
+BT /F2 7.40 Tf 313.61 756.19 Td (Purpose & Key Features) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 723.29 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 739.79 Td (app/__init__.py, app/main.py, app/config.py) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 285.14 739.39 Td (3) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 739.39 Td (Flask-SocketIO app factory, CLI entry point \(python3 -m app.main\), .env &) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 730.09 Td (Firebase config loader.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 696.69 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 713.19 Td (app/models/__init__.py, schemas.py) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 285.14 712.79 Td (2) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 712.79 Td (Bus number regex, coordinate bounds check, contact masking, ISO UTC) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 703.49 Td (timestamp helper.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 670.09 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 686.59 Td (app/security/__init__.py, deception.py) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 285.14 686.19 Td (2) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 686.19 Td (Active cyber-deception: honeypot decoy traps, exploit/scanner UA blocks,) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 676.89 Td (progressive tarpit & 429 cooldown locks.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 624.89 523.28 45.20 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 659.99 Td (app/services/__init__.py, auth_service.py,) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 650.69 Td (bus_service.py, bus_summary_service.py,) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 641.39 Td (extra_time_service.py, location_service.py,) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 632.09 Td (ai_route_service.py) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 285.14 659.59 Td (7) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 659.59 Td (Lazy PEP 562 exports \(tests run without Flask\). Firebase ID token) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 650.29 Td (verification, role checks, bus/GPS/request services, and simplified Python) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 640.99 Td (Gemini helpers \(ai_status, ai_auto_locate, ai_check_route,) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 631.69 Td (ai_rearrange_route\).) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 570.39 523.28 54.50 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 614.79 Td (app/routes/__init__.py, sockets.py) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 605.49 Td (app/routes/api/: __init__.py, health.py, buses.py,) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 596.19 Td (locations.py, extra_time.py, ai.py) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 586.89 Td (app/routes/pages/: __init__.py, passenger_pages.py,) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 577.59 Td (staff_pages.py, admin_pages.py, assets.py) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 283.12 614.39 Td (13) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 614.39 Td (Modular Flask blueprints mirroring REST APIs \(/api/ai/status, auto-locate,) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 605.09 Td (check-route, rearrange-route\), Socket.IO rooms, portal HTML routes, and) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 595.79 Td (allowlisted asset serving.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 534.49 523.28 35.90 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 560.29 Td (requirements.txt, pyproject.toml,) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 550.99 Td (tests/test_routes.py) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 285.14 559.89 Td (3) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 559.89 Td (Dependencies \(Flask, Flask-SocketIO, python-dotenv, firebase-admin,) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 550.59 Td (google-genai\). 16 unit tests verifying schemas, cyber-deception, Flask) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 313.61 541.29 Td (routes, and AI rearrange invariants \(11 run without Flask\).) Tj ET
+0.141 0.357 0.561 rg
+36.00 499.99 3.20 22.00 re f
+0.090 0.212 0.365 rg
+BT /F2 12.20 Tf 45.00 511.99 Td (6. Others - Config, Database Rules, Tooling & Docs) Tj ET
+0.392 0.455 0.545 rg
+BT /F1 7.60 Tf 45.00 500.99 Td (Build setup, Firebase schemas, security specs, documentation, and local runtime files) Tj ET
+0.090 0.212 0.365 rg
+36.00 473.99 523.28 18.00 re f
+1.000 1.000 1.000 rg
+BT /F2 7.40 Tf 41.50 480.29 Td (Category / File Path) Tj ET
+1.000 1.000 1.000 rg
+BT /F2 7.40 Tf 219.42 480.29 Td (Purpose & Contents) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 447.39 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 463.89 Td (vite.config.js) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 219.42 463.49 Td (Build config: Vite 8 on port 3000, multi-page Rollup inputs \(index.html, staff.html, admin.html\), outputs) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 219.42 454.19 Td (dist/.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 420.79 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 437.29 Td (package.json) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 219.42 436.89 Td (Manifest with dev, build, start, preview, lint scripts and dependencies \(express, vite, firebase,) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 219.42 427.59 Td (@google/genai, resend, dotenv, tsx, eslint\).) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 403.49 523.28 17.30 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 410.69 Td (bun.lock) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 219.42 410.29 Td (Locked dependency tree for reproducible installs and security audits.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 376.89 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 393.39 Td (eslint.config.mjs) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 219.42 392.99 Td (ESLint 10 flat config checking JS modules and enforcing @firebase/eslint-plugin-security-rules on) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 219.42 383.69 Td (firestore.rules.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 350.29 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 366.79 Td (metadata.json) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 219.42 366.39 Td (App manifest declaring name, permissions \(camera, geolocation\), and) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 219.42 357.09 Td (MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 332.99 523.28 17.30 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 340.19 Td (.env.example) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 219.42 339.79 Td (Blank env var template \(PORT, RAZORPAY_*, RESEND_*, GEMINI_API_KEY\) with zero real secrets.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 315.69 523.28 17.30 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 322.89 Td (firebase-applet-config.example.json) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 219.42 322.49 Td (Safe example template showing Firebase SDK config shape.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 289.09 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 305.59 Td (.gitignore) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 219.42 305.19 Td (Excludes secrets \(.env*, firebase-applet-config.json\), keys, dist/, node_modules/, Python caches, and) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 219.42 295.89 Td (.aistudio/.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 262.49 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 278.99 Td (firestore.rules \(1,066 lines\)) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 219.42 278.59 Td (Strict Firestore security rules: schema validators, server timestamps, Admin/Staff RBAC, atomic seat) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 219.42 269.29 Td (locks, and admin-only /routeAudits/{auditId}.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 245.19 523.28 17.30 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 252.39 Td (firebase-blueprint.json) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 219.42 251.99 Td (JSON Schema blueprint modeling all Firestore entities including RouteAudit.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 227.89 523.28 17.30 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 235.09 Td (firestore.rules.test.js) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 219.42 234.69 Td (Adversarial rule tests verifying unauthorized escalation/spoofing/writes return PERMISSION_DENIED.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 210.59 523.28 17.30 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 217.79 Td (security_spec.md) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 219.42 217.39 Td (Phase 0 Firestore security specification and PII masking invariants.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 183.99 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 200.49 Td (README.md | CODE_GUIDE.md |) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 191.19 Td (walkthrough.md) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 219.42 200.09 Td (Setup/overview README, updated plain-English project & file guide, and security verification) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 219.42 190.79 Td (walkthrough log.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 148.09 523.28 35.90 re B
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 173.89 Td (Local / Gitignored) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 164.59 Td (.env, firebase-applet-config.json,) Tj ET
+0.118 0.161 0.231 rg
+BT /F3 6.90 Tf 41.50 155.29 Td (public/assets/aistudio/, .aistudio/) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 219.42 173.49 Td (Private runtime secrets, provisioned Firebase identifiers, uploaded attachments, and workspace) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 219.42 164.19 Td (artifacts \(kept out of GitHub\).) Tj ET
+0.141 0.357 0.561 rg
+36.00 113.59 3.20 22.00 re f
+0.090 0.212 0.365 rg
+BT /F2 12.20 Tf 45.00 125.59 Td (7. Security Measures Used) Tj ET
+0.392 0.455 0.545 rg
+BT /F1 7.60 Tf 45.00 114.59 Td (Defense-in-depth across Database, Backend, Frontend, Payments, AI, and Git) Tj ET
+0.090 0.212 0.365 rg
+36.00 87.59 523.28 18.00 re f
+1.000 1.000 1.000 rg
+BT /F2 7.40 Tf 41.50 93.89 Td (Security Layer) Tj ET
+1.000 1.000 1.000 rg
+BT /F2 7.40 Tf 177.55 93.89 Td (Protections Implemented) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 60.99 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 41.50 77.09 Td (Firestore RBAC & Rules) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 177.55 77.09 Td (Strict hasAll/hasOnly field validation, type & length caps, server timestamps \(request.time\), bootstrapped/dynamic) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 177.55 67.79 Td (Admin checks, active Staff roster lookups, and cross-document atomic seat-lock checks \(existsAfter/getAfter\).) Tj ET
+0.796 0.835 0.882 RG 0.45 w
+36.00 32.00 m 559.28 32.00 l S
+0.392 0.455 0.545 rg
+BT /F1 7.00 Tf 36.00 20.50 Td (Go Route Complete Updated Project & File Guide  |  Developer: Santhosh J  |  Private Guide \(No Secrets\)) Tj ET
+BT /F1 7.00 Tf 523.48 20.50 Td (Page 4 of 5) Tj ET
+endstream
+endobj
+13 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 12 0 R >>
+endobj
+14 0 obj
+<< /Length 10027 >>
+stream
+0.090 0.212 0.365 rg
+0.00 805.89 595.28 36.00 re f
+0.141 0.525 0.325 rg
+0.00 803.39 595.28 2.50 re f
+1.000 1.000 1.000 rg
+BT /F2 8.00 Tf 36.00 819.89 Td (GO ROUTE  |  Complete Updated Project & File Reference) Tj ET
+0.843 0.886 0.941 rg
+BT /F1 7.20 Tf 437.21 819.89 Td (Frontend | Backend | Others | Security) Tj ET
+0.090 0.212 0.365 rg
+36.00 769.89 523.28 18.00 re f
+1.000 1.000 1.000 rg
+BT /F2 7.40 Tf 41.50 776.19 Td (Security Layer) Tj ET
+1.000 1.000 1.000 rg
+BT /F2 7.40 Tf 177.55 776.19 Td (Protections Implemented) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 743.29 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 41.50 759.39 Td (Admin-Only AI Isolation) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 177.55 759.39 Td (AI route audits live strictly in /routeAudits/{auditId} with isAdmin\(\) read/list/write/delete rules - never stored on) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 177.55 750.09 Td (passenger-readable /routes or /buses, never fetched by passenger/staff pages.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 716.69 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 41.50 732.79 Td (Local Cache Privacy) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 177.55 732.79 Td (sanitizeStateForLocalStorage\(\) in script/core/store.js strips sensitive admin collections \(including routeAudits\) before) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 177.55 723.49 Td (caching to browser localStorage.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 690.09 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 41.50 706.19 Td (Staff Bus-Only Scoping) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 177.55 706.19 Td (Staff dashboard, Verification list, Extra-Time inbox, and Emergencies inbox filter strictly to the signed-in crew) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 177.55 696.89 Td (member's assigned bus type and bus number.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 663.49 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 41.50 679.59 Td (API Key Isolation) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 177.55 679.59 Td (GEMINI_API_KEY, RAZORPAY_KEY_SECRET, and RESEND_API_KEY exist strictly in server environment) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 177.55 670.29 Td (variables \(server.ts / Flask os.environ\) and never enter browser bundles.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 627.59 523.28 35.90 re B
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 41.50 652.99 Td (Payment & Refund Integrity) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 177.55 652.99 Td (Razorpay payment signatures checked with constant-time HMAC-SHA256 \(crypto.timingSafeEqual\);) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 177.55 643.69 Td (/api/payments/refund requires a 15-minute single-use signed refundToken; auto-refund triggers if atomic seat lock) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 177.55 634.39 Td (fails.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 591.69 523.28 35.90 re B
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 41.50 617.09 Td (Cyber-Deception Defense) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 177.55 617.09 Td (Active defense in both server.ts and app/security/deception.py: honeypot decoy traps \(/wp-login.php, /actuator/env,) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 177.55 607.79 Td (/.aws/credentials, /backup.sql\), exploit/traversal blocks \(../, <script, UNION SELECT, JNDI\), scanner UA blocks) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 177.55 598.49 Td (\(sqlmap, nikto, gobuster, nuclei, nmap\), progressive tarpit delays, and 429 cooldown locks.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 565.09 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 41.50 581.19 Td (Email & Form Guardrails) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 177.55 581.19 Td (IP + per-recipient rate limiting, booking email deduplication, and hidden bot-trap fields \(website / _hp_trap\) protect) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 177.55 571.89 Td (Resend quotas from spam.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 538.49 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 41.50 554.59 Td (XSS, URL & Path Guards) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 177.55 554.59 Td (escapeHtml\(\) neutralizes untrusted DOM content; isSafeImageUrl\(\) validates avatar/QR image URLs; direct) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 177.55 545.29 Td (requests to /admin, /admin.html, .env, and config files return 404.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 511.89 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 41.50 527.99 Td (Static & Unit Verification) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 177.55 527.99 Td (ESLint 10 checks JS and Firestore rules \(@firebase/eslint-plugin-security-rules\); Python tests/test_routes.py tests) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 177.55 518.69 Td (schemas, deception traps, and AI route safety invariants.) Tj ET
+0.141 0.357 0.561 rg
+36.00 477.39 3.20 22.00 re f
+0.090 0.212 0.365 rg
+BT /F2 12.20 Tf 45.00 489.39 Td (8. Other Technologies, Integrations & Features Used) Tj ET
+0.392 0.455 0.545 rg
+BT /F1 7.60 Tf 45.00 478.39 Td (Complete summary of tools and external services powering Go Route) Tj ET
+0.090 0.212 0.365 rg
+36.00 451.39 523.28 18.00 re f
+1.000 1.000 1.000 rg
+BT /F2 7.40 Tf 41.50 457.69 Td (Heading / Category) Tj ET
+1.000 1.000 1.000 rg
+BT /F2 7.40 Tf 172.32 457.69 Td (Technologies & How They Are Used) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 424.79 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 41.50 440.89 Td (Frontend UI & Design) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 172.32 440.89 Td (HTML5, CSS3 Design Tokens, Bootstrap 5.3, Vanilla ES6+ JavaScript \(zero React/Vue overhead\), Inter & IBM Plex) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 172.32 431.59 Td (Mono Google Fonts, and crisp inline SVG icons.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 398.19 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 41.50 414.29 Td (Mapping & Hardware APIs) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 172.32 414.29 Td (Leaflet 1.9.4 + OpenStreetMap with inline SVG corridor fallback, Browser Geolocation API \(crew live GPS\), and) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 172.32 404.99 Td (Device Camera QR Scanner \(passenger ticket/bus lookup\).) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 371.59 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 41.50 387.69 Td (Payments & Refunds) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 172.32 387.69 Td (Razorpay Checkout \(checkout.js\) with server-side order creation \(payment_capture: 1\), HMAC-SHA256 verification,) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 172.32 378.39 Td (auto-capture, automatic conflict refunds, and shared time-based cancellation fee policy.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 344.99 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 41.50 361.09 Td (Transactional Email) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 172.32 361.09 Td (Resend API sending server-templated Booking Confirmations, Cancellation/Refund Receipts, Welcome emails,) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 172.32 351.79 Td (Feedback Thank-You notes, Contact Acknowledgements, and Admin Emergency Alerts.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 309.09 523.28 35.90 re B
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 41.50 334.49 Td (AI Agents \(Gemini\)) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 172.32 334.49 Td (Model gemini-helium called server-side via @google/genai \(Node\) & google-genai \(Python\) Interactions API \(store:) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 172.32 325.19 Td (false\): \(1\) AI Auto-Locate fallback when GPS is off, \(2\) Admin AI Route & Distance Checker, \(3\) Admin AI Route) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 172.32 315.89 Td (Rearranger with monotonic km/ETA calculation & preview modal.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+0.973 0.980 0.988 rg
+36.00 273.19 523.28 35.90 re B
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 41.50 298.59 Td (Database & Authentication) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 172.32 298.59 Td (Firebase Auth \(Email/Password, Reset, Email Sign-In Link, Google Sign-In\) + Cloud Firestore \(named DB) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 172.32 289.29 Td (ai-studio-goroute-2bbd831f-68c4-4c64-9cff-6fb6628f446b\) with real-time onSnapshot listeners & atomic) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 172.32 279.99 Td (runTransaction locks.) Tj ET
+0.35 w
+0.796 0.835 0.882 RG
+1.000 1.000 1.000 rg
+36.00 246.59 523.28 26.60 re B
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 41.50 262.69 Td (Runtime, Build & Tooling) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 172.32 262.69 Td (Node.js + Express 5 + TypeScript \(tsx\) + Vite 8 \(primary\), Python 3.10+ + Flask + Flask-SocketIO + firebase-admin +) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.30 Tf 172.32 253.39 Td (google-genai \(optional\), ESLint 10, @firebase/eslint-plugin-security-rules, Bun lockfile, and Python unittest.) Tj ET
+0.55 w
+0.902 0.784 0.431 RG
+0.996 0.976 0.906 rg
+36.00 183.49 523.28 56.60 re B
+0.792 0.541 0.016 rg
+36.00 183.49 3.00 56.60 re f
+0.522 0.302 0.055 rg
+BT /F2 8.30 Tf 47.00 227.09 Td (Privacy & Environment Note \(Zero Secrets Included\)) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.60 Tf 47.00 216.09 Td (This PDF contains only architectural documentation and file purposes - zero API keys, secrets, passwords, or credentials are included. Runtime) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.60 Tf 47.00 205.89 Td (secrets \(RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, RESEND_API_KEY, GEMINI_API_KEY\) belong strictly in server environment /) Tj ET
+0.118 0.161 0.231 rg
+BT /F1 7.60 Tf 47.00 195.69 Td (Settings -> Secrets.) Tj ET
+0.796 0.835 0.882 RG 0.45 w
+36.00 32.00 m 559.28 32.00 l S
+0.392 0.455 0.545 rg
+BT /F1 7.00 Tf 36.00 20.50 Td (Go Route Complete Updated Project & File Guide  |  Developer: Santhosh J  |  Private Guide \(No Secrets\)) Tj ET
+BT /F1 7.00 Tf 523.48 20.50 Td (Page 5 of 5) Tj ET
+endstream
+endobj
+15 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 14 0 R >>
+endobj
+xref
+0 16
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000148 00000 n 
+0000000245 00000 n 
+0000000347 00000 n 
+0000000442 00000 n 
+0000010683 00000 n 
+0000010835 00000 n 
+0000022420 00000 n 
+0000022572 00000 n 
+0000034036 00000 n 
+0000034190 00000 n 
+0000046165 00000 n 
+0000046319 00000 n 
+0000056400 00000 n 
+trailer
+<< /Size 16 /Root 1 0 R >>
+startxref
+56554
+%%EOF

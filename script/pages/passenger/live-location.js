@@ -29,6 +29,7 @@ import {
   getCorridorRouteModel,
   getDefaultPassengerStopId,
   renderBusNotFound,
+  renderBreakDepartureBannerHtml,
   renderMyStopArrivalCard,
   renderPassengerLayout,
   savePreferredPassengerStop,
@@ -36,6 +37,7 @@ import {
   setAiAutoLocateTimer,
   setStopLocationListener,
   stopAiAutoLocate,
+  syncBreakDepartureBanner,
 } from './shared.js';
 
 export async function renderRoutePage(root, busNumber) {
@@ -95,6 +97,10 @@ export async function renderRoutePage(root, busNumber) {
             <span>Refresh Location</span>
           </button>
         </div>
+      </div>
+
+      <div id="break-departure-banner-host" class="mb-4" ${renderBreakDepartureBannerHtml(bus, loc) ? '' : 'hidden'}>
+        ${renderBreakDepartureBannerHtml(bus, loc)}
       </div>
 
       <div id="route-ai-status-banner" class="ai-loc-banner mb-4" role="status" aria-live="polite" ${shouldUseAiAutoLocate(loc) ? '' : 'hidden'}>
@@ -168,25 +174,35 @@ export async function renderRoutePage(root, busNumber) {
 
           ${
             isPrivate
-              ? `<div class="private-break-card">
-                  <div class="private-break-card__title">
-                    <span>Break-Time Stop Only</span>
-                    <span class="badge badge--private">${escapeHtml(progress?.breakTime || 'Scheduled')}</span>
-                  </div>
-                  <div class="kv-list">
-                    <div>
-                      <div class="kv-item__label">Break Location</div>
-                      <div class="kv-item__value">${escapeHtml(progress?.breakLocation || 'Not scheduled')}</div>
+              ? (() => {
+                  const breakList = orderedStops.filter((st) => st.isBreakStop);
+                  const breakSummaryText = breakList.length
+                    ? breakList.map((st) => `${st.name} (${st.breakDurationMin || 20} min)`).join(', ')
+                    : `${progress?.breakLocation || 'Not scheduled'} (${progress?.breakDurationMin || 20} min)`;
+                  const breakBadge =
+                    breakList.length === 1
+                      ? breakList[0].eta || progress?.breakTime || 'Scheduled'
+                      : progress?.breakTime || 'Scheduled';
+                  return `<div class="private-break-card">
+                    <div class="private-break-card__title">
+                      <span>Break / Restroom Stop${breakList.length > 1 ? 's' : ''}</span>
+                      <span class="badge badge--private">${escapeHtml(breakBadge)}</span>
                     </div>
-                    <div>
-                      <div class="kv-item__label">Destination ETA</div>
-                      <div class="kv-item__value tabular">${escapeHtml(progress?.eta || 'Unavailable')}</div>
+                    <div class="kv-list">
+                      <div>
+                        <div class="kv-item__label">Location &amp; Stay Time</div>
+                        <div class="kv-item__value">${escapeHtml(breakSummaryText)}</div>
+                      </div>
+                      <div>
+                        <div class="kv-item__label">Destination ETA</div>
+                        <div class="kv-item__value tabular">${escapeHtml(progress?.eta || 'Unavailable')}</div>
+                      </div>
                     </div>
-                  </div>
-                  <div class="progress-track mt-1" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100">
-                    <div class="progress-track__fill" style="width:${pct}%"></div>
-                  </div>
-                </div>`
+                    <div class="progress-track mt-1" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100">
+                      <div class="progress-track__fill" style="width:${pct}%"></div>
+                    </div>
+                  </div>`;
+                })()
               : ''
           }
 
@@ -204,7 +220,7 @@ export async function renderRoutePage(root, busNumber) {
                           data-stop-btn="${escapeHtml(st.id)}"
                           style="${st.id === selectedInitial ? 'background:var(--color-primary-soft); border-color:var(--color-primary);' : ''}"
                         >
-                          ${escapeHtml(st.name)}
+                          ${escapeHtml(st.name)}${st.isBreakStop ? ` · Break ${escapeHtml(st.breakDurationMin || 15)}m` : ''}
                         </button>`
                       )
                       .join('')}
@@ -390,11 +406,14 @@ export async function renderRoutePage(root, busNumber) {
     );
   }
 
+  syncBreakDepartureBanner(root, bus, loc);
+
   setStopLocationListener(
     onLocationUpdate((payload) => {
       if (normalizeBusNumber(payload?.busNumber) !== normalizeBusNumber(bus.busNumber)) return;
       const nextLoc = payload.location;
       if (!nextLoc) return;
+      syncBreakDepartureBanner(root, getBusDetailsSync(bus.busNumber) || bus, nextLoc);
 
       const realLive = !shouldUseAiAutoLocate(nextLoc);
       if (realLive) {

@@ -91,6 +91,23 @@ service cloud.firestore {
         );
     }
 
+    function isCrewStaffOnly() {
+      return isVerifiedUser()
+        && !isAdmin()
+        && (
+          (
+            isVerifiedEmailUser()
+            && exists(/databases/$(database)/documents/staffRoster/$(currentEmailKey()))
+            && get(/databases/$(database)/documents/staffRoster/$(currentEmailKey())).data.status == 'Active'
+          )
+          || (
+            isVerifiedPhoneUser()
+            && exists(/databases/$(database)/documents/staffPhoneRoster/$(currentPhoneKey()))
+            && get(/databases/$(database)/documents/staffPhoneRoster/$(currentPhoneKey())).data.status == 'Active'
+          )
+        );
+    }
+
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'staffId', 'staffRole', 'assignedBusNumber', 'createdAt', 'updatedAt'])
@@ -189,23 +206,51 @@ service cloud.firestore {
     function isValidLocation(data) {
       return data.keys().hasAll(['busNumber', 'status', 'currentLabel', 'lastUpdated', 'updatedAt'])
         && data.keys().hasOnly([
-          'busNumber', 'status', 'lat', 'lng', 'accuracy', 'currentLabel',
+          'busNumber', 'status', 'lat', 'lng', 'accuracy', 'speedKmh', 'currentLabel',
           'lastUpdated', 'nextStopDistanceKm', 'nextStopEtaMin',
-          'occupancyStatus', 'occupancyUpdatedAt', 'updatedByUid', 'updatedAt'
+          'occupancyStatus', 'occupancyUpdatedAt',
+          'breakAlertId', 'breakAlertStop', 'breakAlertMessage',
+          'breakAlertLeaveAt', 'breakAlertSentAt', 'breakAlertBy', 'breakAlertActive',
+          'updatedByUid', 'updatedAt'
         ])
         && isValidId(data.busNumber)
         && data.status in ['live', 'stale', 'unavailable', 'disconnected']
         && isOptNum(data, 'lat', -90, 90)
         && isOptNum(data, 'lng', -180, 180)
         && isOptNum(data, 'accuracy', 0, 50000)
+        && isOptNum(data, 'speedKmh', 0, 250)
         && isShortStr(data.currentLabel, 1, 240)
         && isShortStr(data.lastUpdated, 1, 64)
         && isOptNum(data, 'nextStopDistanceKm', 0, 10000)
         && isOptNum(data, 'nextStopEtaMin', 0, 10000)
         && (!('occupancyStatus' in data) || data.occupancyStatus == null || data.occupancyStatus in ['Available', 'Few Seats', 'Standing Only', 'Full'])
         && isOptStr(data, 'occupancyUpdatedAt', 64)
+        && isOptStr(data, 'breakAlertId', 64)
+        && isOptStr(data, 'breakAlertStop', 160)
+        && isOptStr(data, 'breakAlertMessage', 300)
+        && isOptStr(data, 'breakAlertLeaveAt', 64)
+        && isOptStr(data, 'breakAlertSentAt', 64)
+        && isOptStr(data, 'breakAlertBy', 120)
+        && (!('breakAlertActive' in data) || data.breakAlertActive == null || data.breakAlertActive is bool)
         && isOptStr(data, 'updatedByUid', 128)
         && data.updatedAt is timestamp;
+    }
+
+    function hasBreakAlertPayload(data) {
+      return ('breakAlertId' in data && data.breakAlertId != null)
+        || ('breakAlertStop' in data && data.breakAlertStop != null)
+        || ('breakAlertMessage' in data && data.breakAlertMessage != null)
+        || ('breakAlertLeaveAt' in data && data.breakAlertLeaveAt != null)
+        || ('breakAlertSentAt' in data && data.breakAlertSentAt != null)
+        || ('breakAlertBy' in data && data.breakAlertBy != null)
+        || ('breakAlertActive' in data && data.breakAlertActive != null);
+    }
+
+    function touchesBreakAlertFields() {
+      return incoming().diff(existing()).affectedKeys().hasAny([
+        'breakAlertId', 'breakAlertStop', 'breakAlertMessage',
+        'breakAlertLeaveAt', 'breakAlertSentAt', 'breakAlertBy', 'breakAlertActive'
+      ]);
     }
 
     function isValidLocationRecord(data) {
@@ -465,7 +510,7 @@ service cloud.firestore {
           'passengerName', 'passengerPhone', 'deviceId', 'status', 'bookedAt', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'bookingId', 'busNumber', 'busType', 'travelDate', 'departureTime',
+          'bookingId', 'busNumber', 'busType', 'bookingChannel', 'travelDate', 'departureTime',
           'boardingStop', 'dropStop', 'seatNumbers', 'seatCount', 'farePerSeat', 'totalFare',
           'passengerName', 'passengerPhone', 'passengerEmail', 'deviceId', 'ownerUid',
           'paymentProvider', 'paymentStatus', 'paymentId', 'paymentOrderId', 'paymentCurrency', 'paidAt',
@@ -477,17 +522,31 @@ service cloud.firestore {
         && isValidId(data.bookingId)
         && isValidId(data.busNumber)
         && data.busType in ['Government', 'Private']
+        && (!('bookingChannel' in data) || data.bookingChannel == null || data.bookingChannel in ['online-seat', 'qr-walkin'])
         && isShortStr(data.travelDate, 10, 10)
         && data.travelDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
         && isShortStr(data.departureTime, 1, 20)
         && isShortStr(data.boardingStop, 1, 160)
         && isShortStr(data.dropStop, 1, 160)
         && data.seatNumbers is list
-        && data.seatNumbers.size() >= 1
-        && data.seatNumbers.size() <= 4
-        && data.seatNumbers[0] is string
-        && data.seatNumbers[0].matches('^[1-8][A-D]$')
-        && (data.seatCount is int) && data.seatCount == data.seatNumbers.size()
+        && data.seatCount is int
+        && (
+          (
+            ('bookingChannel' in data)
+            && data.bookingChannel == 'qr-walkin'
+            && data.seatNumbers.size() == 0
+            && data.seatCount >= 1
+            && data.seatCount <= 4
+          )
+          || (
+            (!('bookingChannel' in data) || data.bookingChannel == null || data.bookingChannel == 'online-seat')
+            && data.seatNumbers.size() >= 1
+            && data.seatNumbers.size() <= 4
+            && data.seatNumbers[0] is string
+            && data.seatNumbers[0].matches('^[1-8][A-D]$')
+            && data.seatCount == data.seatNumbers.size()
+          )
+        )
         && (data.farePerSeat is int || data.farePerSeat is float) && data.farePerSeat >= 0 && data.farePerSeat <= 50000
         && (data.totalFare is int || data.totalFare is float) && data.totalFare >= 0 && data.totalFare <= 200000
         && isShortStr(data.passengerName, 1, 120)
@@ -640,6 +699,7 @@ service cloud.firestore {
         && incoming().busNumber == busNumber
         && incoming().updatedByUid == request.auth.uid
         && incoming().updatedAt == request.time
+        && (!hasBreakAlertPayload(incoming()) || isCrewStaffOnly())
         && exists(/databases/$(database)/documents/buses/$(busNumber));
       allow update: if isValidId(busNumber)
         && isStaff()
@@ -647,12 +707,16 @@ service cloud.firestore {
         && incoming().busNumber == existing().busNumber
         && incoming().updatedByUid == request.auth.uid
         && incoming().updatedAt == request.time
+        && (!touchesBreakAlertFields() || isCrewStaffOnly())
         && (
           isAdmin()
           || incoming().diff(existing()).affectedKeys().hasOnly([
-            'status', 'lat', 'lng', 'accuracy', 'currentLabel',
+            'status', 'lat', 'lng', 'accuracy', 'speedKmh', 'currentLabel',
             'lastUpdated', 'nextStopDistanceKm', 'nextStopEtaMin',
-            'occupancyStatus', 'occupancyUpdatedAt', 'updatedByUid', 'updatedAt'
+            'occupancyStatus', 'occupancyUpdatedAt',
+            'breakAlertId', 'breakAlertStop', 'breakAlertMessage',
+            'breakAlertLeaveAt', 'breakAlertSentAt', 'breakAlertBy', 'breakAlertActive',
+            'updatedByUid', 'updatedAt'
           ])
         );
       allow delete: if isValidId(busNumber) && isAdmin();
@@ -995,7 +1059,17 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && exists(/databases/$(database)/documents/buses/$(incoming().busNumber))
         && existsAfter(/databases/$(database)/documents/ticketLookups/$(bookingId))
-        && existsAfter(/databases/$(database)/documents/seatLocks/$(incoming().busNumber + '_' + incoming().travelDate + '_' + incoming().seatNumbers[0]));
+        && (
+          (
+            ('bookingChannel' in incoming())
+            && incoming().bookingChannel == 'qr-walkin'
+            && get(/databases/$(database)/documents/buses/$(incoming().busNumber)).data.bookingMode == 'Walk-In'
+          )
+          || (
+            (!('bookingChannel' in incoming()) || incoming().bookingChannel == null || incoming().bookingChannel == 'online-seat')
+            && existsAfter(/databases/$(database)/documents/seatLocks/$(incoming().busNumber + '_' + incoming().travelDate + '_' + incoming().seatNumbers[0]))
+          )
+        );
       allow update: if isValidId(bookingId)
         && isValidTicketBooking(incoming())
         && incoming().bookingId == existing().bookingId

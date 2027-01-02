@@ -17,6 +17,7 @@ import {
   isBootstrappedAdminEmail,
   isCurrentUrlEmailOtpLink,
   readPendingEmailLinkMeta,
+  signOutFirebase,
   subscribeAuthState,
 } from './core/firebase.js';
 import {
@@ -124,6 +125,43 @@ function checkPassengerNotifications(nextState) {
       });
     }
   });
+
+  // Notify all passengers when staff triggers a 2-minute break departure alert
+  const nowMs = Date.now();
+  (nextState.buses || []).forEach((bus) => {
+    const loc = bus?.location;
+    if (!loc || loc.breakAlertActive !== true || !loc.breakAlertId) return;
+    const leaveAtMs = Date.parse(loc.breakAlertLeaveAt || '');
+    const sentAtMs = Date.parse(loc.breakAlertSentAt || '');
+    const isFresh = Number.isFinite(leaveAtMs)
+      ? nowMs < leaveAtMs + 60_000
+      : Number.isFinite(sentAtMs) && nowMs - sentAtMs < 3 * 60_000;
+    if (!isFresh) return;
+
+    const seenKey = `brk_${bus.busNumber}`;
+    if (seen[seenKey] === loc.breakAlertId) return;
+    markDecisionSeen(seenKey, loc.breakAlertId);
+
+    const busLabel = bus.displayCode || bus.busNumber;
+    const message =
+      loc.breakAlertMessage ||
+      `Bus ${busLabel} is ready to leave ${loc.breakAlertStop || 'the break stop'} in 2 minutes. Please board now.`;
+
+    showToast({
+      title: `Leaving Break Stop Soon · ${busLabel}`,
+      message,
+      type: 'warning',
+      duration: 12000,
+    });
+
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      try {
+        new Notification(`Go Route · ${busLabel} Leaving Soon`, { body: message });
+      } catch {
+        // ignore notification API errors in restricted iframes
+      }
+    }
+  });
 }
 
 function getDefaultPortalHash() {
@@ -181,7 +219,18 @@ async function restorePortalSessionIfNeeded(targetRole) {
       renderRoute({ preserveScroll: true });
     }
   } catch (err) {
-    console.warn('Portal session restoration error:', err?.message || err);
+    if (err?.code === 'DRIVER_BUS_MOVING') {
+      clearSession();
+      await signOutFirebase();
+      showToast({
+        title: 'Login Blocked — Bus Is Moving',
+        message: err.message,
+        type: 'warning',
+      });
+      renderRoute({ preserveScroll: false });
+    } else {
+      console.warn('Portal session restoration error:', err?.message || err);
+    }
   } finally {
     if (restoringPortalRole === targetRole) {
       restoringPortalRole = null;
@@ -194,7 +243,8 @@ function renderRoute({ preserveScroll = false } = {}) {
     closeModal();
   }
   const rawHash = window.location.hash || getDefaultPortalHash();
-  const path = rawHash.replace(/^#/, '').split('?')[0];
+  const [path, rawQuery = ''] = rawHash.replace(/^#/, '').split('?');
+  const hashParams = new URLSearchParams(rawQuery);
   const segments = path.split('/').filter(Boolean);
 
   if (!preserveScroll) {
@@ -239,7 +289,12 @@ function renderRoute({ preserveScroll = false } = {}) {
   if (segments[0] === 'book') {
     syncTrackedRequestSubscriptions();
     const initialBus = segments[1] ? decodeURIComponent(segments[1]) : '';
-    renderBookTicketPage(appRoot, initialBus, navigate);
+    renderBookTicketPage(appRoot, initialBus, navigate, {
+      fromStop: hashParams.get('from') || '',
+      toStop: hashParams.get('to') || '',
+      qrWalkIn: hashParams.get('qr') === '1',
+      paxCount: Number(hashParams.get('pax')) || 1,
+    });
     return;
   }
 
@@ -414,7 +469,18 @@ subscribeAuthState(async (user) => {
       renderRoute({ preserveScroll: true });
     }
   } catch (err) {
-    console.warn('Auth state restoration error:', err?.message || err);
+    if (err?.code === 'DRIVER_BUS_MOVING') {
+      clearSession();
+      await signOutFirebase();
+      showToast({
+        title: 'Login Blocked — Bus Is Moving',
+        message: err.message,
+        type: 'warning',
+      });
+      renderRoute({ preserveScroll: false });
+    } else {
+      console.warn('Auth state restoration error:', err?.message || err);
+    }
   }
 });
 

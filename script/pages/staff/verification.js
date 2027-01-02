@@ -16,12 +16,13 @@ export function renderVerificationSection(root, session, navigate) {
   const assignedBus = assignedBusNumber ? getBusDetailsSync(assignedBusNumber) : null;
   const isPrivateBus = assignedBus?.type === 'Private';
   const isGovtBus = assignedBus?.type === 'Government';
-  const isBookingBus = Boolean(assignedBus && !isWalkInBus(assignedBus));
+  const isBookingBus = Boolean(assignedBus);
+  const onlineTabLabel = assignedBus && isWalkInBus(assignedBus) ? 'QR / Online Tickets' : 'Online Seat Bookings';
   const availableTabs = assignedBus
     ? [
         ...(isGovtBus ? [{ id: 'govt', label: 'Government Ticket Feed' }] : []),
         ...(isPrivateBus ? [{ id: 'private', label: 'Private Passenger List' }] : []),
-        ...(isBookingBus ? [{ id: 'online', label: 'Online Seat Bookings' }] : []),
+        ...(isBookingBus ? [{ id: 'online', label: onlineTabLabel }] : []),
       ]
     : [];
   let activeMode = availableTabs[0]?.id || 'none';
@@ -225,7 +226,11 @@ export function renderVerificationSection(root, session, navigate) {
                                       <div class="mono">${escapeHtml(bk.busNumber)}</div>
                                       <div class="text-xs text-muted tabular">${escapeHtml(bk.travelDate)}</div>
                                     </td>
-                                    <td class="mono font-semibold">${escapeHtml((bk.seatNumbers || []).join(', '))}</td>
+                                    <td class="mono font-semibold">${escapeHtml(
+                                      (bk.seatNumbers || []).length
+                                        ? bk.seatNumbers.join(', ')
+                                        : `Walk-In QR (${bk.seatCount || 1} pax)`
+                                    )}</td>
                                     <td>
                                       <span class="badge ${bk.status === 'Cancelled' ? 'badge--danger' : 'badge--success'}">${escapeHtml(bk.status || 'Confirmed')}</span>
                                       ${

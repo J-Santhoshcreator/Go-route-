@@ -19,6 +19,7 @@ let activeMapHandle = null;
 let stopLocationListener = null;
 let aiAutoLocateTimer = null;
 let aiPageToken = 0;
+let breakCountdownTimer = null;
 
 export function getAiPageToken() {
   return aiPageToken;
@@ -50,6 +51,10 @@ export function stopAiAutoLocate() {
 
 export function destroyMap() {
   stopAiAutoLocate();
+  if (breakCountdownTimer !== null) {
+    clearInterval(breakCountdownTimer);
+    breakCountdownTimer = null;
+  }
   if (typeof stopLocationListener === 'function') {
     stopLocationListener();
     stopLocationListener = null;
@@ -58,6 +63,80 @@ export function destroyMap() {
     activeMapHandle.destroy();
   }
   activeMapHandle = null;
+}
+
+export function isBreakAlertFresh(loc) {
+  if (!loc || loc.breakAlertActive !== true || !loc.breakAlertId) return false;
+  const nowMs = Date.now();
+  const leaveAtMs = Date.parse(loc.breakAlertLeaveAt || '');
+  if (Number.isFinite(leaveAtMs)) return nowMs < leaveAtMs + 60_000;
+  const sentAtMs = Date.parse(loc.breakAlertSentAt || '');
+  return Number.isFinite(sentAtMs) && nowMs - sentAtMs < 3 * 60_000;
+}
+
+export function formatBreakCountdown(leaveAtIso) {
+  const targetMs = Date.parse(leaveAtIso || '');
+  if (!Number.isFinite(targetMs)) return 'Soon';
+  const remSec = Math.max(0, Math.ceil((targetMs - Date.now()) / 1000));
+  if (remSec <= 0) return 'Leaving now';
+  const mm = String(Math.floor(remSec / 60)).padStart(2, '0');
+  const ss = String(remSec % 60).padStart(2, '0');
+  return `${mm}:${ss}`;
+}
+
+export function renderBreakDepartureBannerHtml(bus, loc = bus?.location) {
+  if (!isBreakAlertFresh(loc)) return '';
+  const busLabel = bus?.displayCode || bus?.busNumber || 'Your bus';
+  const stopLabel = loc.breakAlertStop || 'Break Stop';
+  const message =
+    loc.breakAlertMessage ||
+    `Bus ${busLabel} is ready to leave ${stopLabel} in 2 minutes. Please board now.`;
+  const byLine = loc.breakAlertBy ? ` · Sent by ${loc.breakAlertBy}` : '';
+  return `
+    <div id="break-departure-alert" class="alert alert--warning" role="alert" style="align-items:flex-start; justify-content:space-between; flex-wrap:wrap; gap:10px; border-width:1.5px;">
+      <div style="display:flex; gap:10px; align-items:flex-start; flex:1; min-width:220px;">
+        ${icons.alert(18)}
+        <div class="stack-sm" style="gap:2px;">
+          <strong>Leaving Break Stop Soon · ${escapeHtml(stopLabel)}</strong>
+          <span class="text-sm">${escapeHtml(message)}</span>
+          <span class="text-xs text-muted">Bus staff alert${escapeHtml(byLine)}</span>
+        </div>
+      </div>
+      <span id="break-departure-countdown" class="badge badge--warning tabular mono" style="font-size:var(--text-sm); font-weight:700; flex-shrink:0;">
+        ${escapeHtml(formatBreakCountdown(loc.breakAlertLeaveAt))}
+      </span>
+    </div>
+  `;
+}
+
+export function syncBreakDepartureBanner(root, bus, loc = bus?.location) {
+  const host = root.querySelector('#break-departure-banner-host');
+  if (!host) return;
+  if (breakCountdownTimer !== null) {
+    clearInterval(breakCountdownTimer);
+    breakCountdownTimer = null;
+  }
+  const html = renderBreakDepartureBannerHtml(bus, loc);
+  host.innerHTML = html;
+  host.hidden = !html;
+  if (!html) return;
+
+  breakCountdownTimer = setInterval(() => {
+    if (!document.body.contains(host)) {
+      clearInterval(breakCountdownTimer);
+      breakCountdownTimer = null;
+      return;
+    }
+    if (!isBreakAlertFresh(loc)) {
+      host.innerHTML = '';
+      host.hidden = true;
+      clearInterval(breakCountdownTimer);
+      breakCountdownTimer = null;
+      return;
+    }
+    const cdEl = host.querySelector('#break-departure-countdown');
+    if (cdEl) cdEl.textContent = formatBreakCountdown(loc.breakAlertLeaveAt);
+  }, 1000);
 }
 
 export function getManualLookupIds() {
@@ -245,13 +324,55 @@ export function parseTimeToMinutes(raw) {
 }
 
 export function buildPrivateBreakCorridorStops(bus, route, progress, pct) {
-  const rawStops = route?.stops || [];
+  const rawStops = Array.isArray(route?.stops) ? route.stops : [];
   const originCoord = rawStops[0] || {};
   const destCoord = rawStops[rawStops.length - 1] || {};
+  const markedBreaks = rawStops.filter((s, idx) => idx > 0 && idx < rawStops.length - 1 && s?.isBreakStop);
+
+  if (markedBreaks.length > 0) {
+    return [
+      {
+        id: 'pvt-origin',
+        name: bus.origin,
+        state: pct >= 15 ? 'completed' : 'current',
+        distanceKm: 0,
+        eta: bus.departureTime || 'Scheduled',
+        lat: originCoord.lat,
+        lng: originCoord.lng,
+        subLabel: 'Departure terminal',
+      },
+      ...markedBreaks.map((br, idx) => {
+        const stayMin = Math.max(1, Math.min(180, Math.round(Number(br.breakDurationMin) || 15)));
+        return {
+          ...br,
+          id: br.id || `pvt-break-${idx + 1}`,
+          name: br.name || 'Break / Restroom Stop',
+          state: br.state || (pct >= 75 ? 'completed' : pct >= 15 ? 'current' : 'upcoming'),
+          distanceKm: br.distanceKm ?? null,
+          eta: br.eta || progress?.breakTime || 'Scheduled',
+          isBreakStop: true,
+          breakDurationMin: stayMin,
+          subLabel: `Break / Restroom stop · ${stayMin} min stay`,
+        };
+      }),
+      {
+        id: 'pvt-dest',
+        name: bus.destination,
+        state: pct >= 100 ? 'completed' : 'upcoming',
+        distanceKm: progress?.totalDistanceKm || route?.distanceKm || null,
+        eta: progress?.eta || 'Scheduled',
+        lat: destCoord.lat,
+        lng: destCoord.lng,
+        subLabel: 'Final destination',
+      },
+    ];
+  }
+
   const breakName = progress?.breakLocation || 'Highway Rest Stop';
   const breakMatch =
     rawStops.find((s) => s.name.toLowerCase().includes(breakName.toLowerCase().split(' ')[0])) ||
     (rawStops.length > 2 ? rawStops[Math.floor(rawStops.length / 2)] : null);
+  const fallbackStay = Math.max(1, Math.min(180, Math.round(Number(progress?.breakDurationMin) || 20)));
 
   return [
     {
@@ -275,7 +396,9 @@ export function buildPrivateBreakCorridorStops(bus, route, progress, pct) {
       eta: progress?.breakTime || 'Scheduled',
       lat: breakMatch?.lat,
       lng: breakMatch?.lng,
-      subLabel: `Break Time Stop Only · ${progress?.breakDurationMin || 20} min break`,
+      isBreakStop: true,
+      breakDurationMin: fallbackStay,
+      subLabel: `Break / Restroom stop · ${fallbackStay} min stay`,
     },
     {
       id: 'pvt-dest',
@@ -501,9 +624,17 @@ export function computeStopArrivalEstimate(bus, stop, orderedStops, loc = bus?.l
         const roadKm = straight * 1.25;
         distKm = Math.round(roadKm * 10) / 10;
         const speedKmh = isPrivate ? 50 : 28;
+        const startIdx = currentIdx !== -1 ? currentIdx + 1 : 0;
+        let extraBreakMin = 0;
+        for (let i = startIdx; i < stopIdx; i += 1) {
+          const midStop = orderedStops[i];
+          if (midStop?.isBreakStop) {
+            extraBreakMin += Math.max(1, Math.min(180, Math.round(Number(midStop.breakDurationMin) || 15)));
+          }
+        }
         const stopsBetween =
           currentIdx !== -1 && stopIdx > currentIdx ? Math.max(0, stopIdx - currentIdx - 1) : 0;
-        const dwellMin = isPrivate ? 0 : stopsBetween * 2;
+        const dwellMin = (isPrivate ? 0 : stopsBetween * 2) + extraBreakMin;
         etaMin = Math.max(1, Math.round((roadKm / speedKmh) * 60 + dwellMin));
       }
     }

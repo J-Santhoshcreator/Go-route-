@@ -3,6 +3,7 @@
  */
 import {
   bookTicketAtomic,
+  bookWalkInQrTicket,
   computeSeatFare,
   fetchBusSeatLocks,
   fetchSeatLocksByDate,
@@ -139,8 +140,473 @@ function getBusTimingInfo(bus) {
   };
 }
 
-export async function renderBookTicketPage(root, initialBusNumber = '', _navigate) {
+function matchStopIndexByName(names, query, startIdx = 0) {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return -1;
+  for (let i = startIdx; i < names.length; i += 1) {
+    if (names[i].toLowerCase() === q) return i;
+  }
+  for (let i = startIdx; i < names.length; i += 1) {
+    if (names[i].toLowerCase().includes(q)) return i;
+  }
+  return -1;
+}
+
+async function renderWalkInQrBookingPage(root, bus, preselect = {}) {
+  unsubscribeBusSeatLocks();
+  const paymentConfig = await fetchPaymentGatewayConfig();
+  const rawStops = Array.isArray(bus?.route?.stops) ? bus.route.stops : [];
+  const stopNames = (() => {
+    const names = rawStops.map((s) => String(s?.name || '').trim()).filter(Boolean);
+    if (names.length >= 2) return names;
+    return Array.from(
+      new Set([String(bus?.origin || '').trim(), String(bus?.destination || '').trim()].filter(Boolean))
+    );
+  })();
+  const hasStops = stopNames.length >= 2;
+
+  let bIdx = matchStopIndexByName(stopNames, preselect?.fromStop, 0);
+  if (bIdx < 0 || bIdx >= stopNames.length - 1) bIdx = 0;
+  let dIdx = matchStopIndexByName(stopNames, preselect?.toStop, bIdx + 1);
+  if (dIdx <= bIdx) dIdx = Math.max(bIdx + 1, stopNames.length - 1);
+
+  let boardingStop = hasStops ? stopNames[bIdx] : (bus.origin || 'Origin');
+  let dropStop = hasStops ? stopNames[dIdx] : (bus.destination || 'Destination');
+  let travelDate = todayISO();
+  let passengerCount = Math.max(1, Math.min(4, Math.floor(Number(preselect?.paxCount) || 1)));
+  let draft = {
+    passengerName: '',
+    passengerPhone: '',
+    passengerEmail: '',
+  };
+  let confirmedBooking = null;
+  let isSubmitting = false;
+
+  const getFareBreakdown = () => {
+    const unitFare = computeSeatFare(bus, boardingStop, dropStop);
+    return { unitFare, totalFare: unitFare * passengerCount };
+  };
+
+  const buildDropOptions = (fromIdx) =>
+    stopNames
+      .slice(fromIdx + 1)
+      .map(
+        (name) =>
+          `<option value="${escapeHtml(name)}" ${name === dropStop ? 'selected' : ''}>${escapeHtml(name)}</option>`
+      )
+      .join('');
+
+  const drawWalkIn = () => {
+    const { unitFare, totalFare } = getFareBreakdown();
+    const busCode = bus.displayCode || bus.busNumber;
+
+    root.innerHTML = renderPassengerLayout({
+      activeTab: 'book',
+      showBottomNav: false,
+      contentHtml: `
+        <section class="stack-md" style="max-width:960px; margin:0 auto;" aria-label="Walk-In QR Ticket Booking">
+          <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+            <div>
+              <div class="row-wrap" style="gap:6px; margin-bottom:4px;">
+                <span class="badge badge--warning">Walk-In · QR Ticket</span>
+                <span class="badge ${bus.type === 'Private' ? 'badge--private' : 'badge--govt'}">${escapeHtml(bus.type || 'Bus')}</span>
+              </div>
+              <h1 style="font-size:var(--text-xl); font-weight:700; color:var(--color-navy);">
+                ${escapeHtml(busCode)} · ${escapeHtml(bus.origin || 'Origin')} → ${escapeHtml(bus.destination || 'Destination')}
+              </h1>
+              <p class="text-sm text-muted">Instant digital ticket for Walk-In buses — no seat reservation grid required.</p>
+            </div>
+            <a href="#/bus/${encodeURIComponent(bus.busNumber)}" class="btn btn--secondary btn--sm">
+              ${icons.mapPin(15)}
+              <span>View Live Bus</span>
+            </a>
+          </div>
+
+          ${
+            confirmedBooking
+              ? `<article class="card stack-md" style="max-width:680px;">
+                  <div class="row-between" style="flex-wrap:wrap;">
+                    <div class="row-wrap">
+                      <span class="badge badge--success">Confirmed · Walk-In QR Ticket</span>
+                      <span class="badge ${confirmedBooking.busType === 'Private' ? 'badge--private' : 'badge--govt'}">${escapeHtml(confirmedBooking.busType)}</span>
+                    </div>
+                    <span class="text-xs text-muted tabular">${escapeHtml(formatDateTime(confirmedBooking.bookedAt))}</span>
+                  </div>
+
+                  <div class="ref-pair">
+                    <div>
+                      <div class="ref-pair__label">Ticket / Booking Reference ID</div>
+                      <div class="ref-pair__val">${escapeHtml(confirmedBooking.bookingId)}</div>
+                    </div>
+                    <div>
+                      <div class="ref-pair__label">Bus &amp; Passengers</div>
+                      <div class="ref-pair__val">${escapeHtml(confirmedBooking.busNumber)} · ${escapeHtml(confirmedBooking.seatCount)} passenger${confirmedBooking.seatCount === 1 ? '' : 's'}</div>
+                    </div>
+                  </div>
+
+                  <div class="kv-list">
+                    <div><div class="kv-item__label">Passenger Name</div><div class="kv-item__value">${escapeHtml(confirmedBooking.passengerName)}</div></div>
+                    <div><div class="kv-item__label">Travel Date &amp; Departure</div><div class="kv-item__value tabular">${escapeHtml(confirmedBooking.travelDate)} · ${escapeHtml(confirmedBooking.departureTime)}</div></div>
+                    <div><div class="kv-item__label">Journey</div><div class="kv-item__value">${escapeHtml(confirmedBooking.boardingStop)} → ${escapeHtml(confirmedBooking.dropStop)}</div></div>
+                    <div><div class="kv-item__label">Total Fare Paid</div><div class="kv-item__value tabular font-semibold">₹${escapeHtml(confirmedBooking.totalFare)} (${confirmedBooking.seatCount} passenger${confirmedBooking.seatCount === 1 ? '' : 's'})</div></div>
+                    ${
+                      confirmedBooking.paymentProvider
+                        ? `<div>
+                            <div class="kv-item__label">Payment Gateway</div>
+                            <div class="kv-item__value mono">${escapeHtml(String(confirmedBooking.paymentProvider).toUpperCase())} · ${escapeHtml(confirmedBooking.paymentId || '')} (${escapeHtml(confirmedBooking.paymentStatus || 'Paid')})</div>
+                          </div>`
+                        : ''
+                    }
+                  </div>
+
+                  <div class="alert alert--info">
+                    ${icons.shield(17)}
+                    <span>Show Ticket ID <strong class="mono">${escapeHtml(confirmedBooking.bookingId)}</strong> to the conductor onboard for instant verification.</span>
+                  </div>
+
+                  <div class="row-wrap">
+                    <a href="#/bus/${encodeURIComponent(confirmedBooking.busNumber)}" class="btn btn--primary">
+                      ${icons.mapPin(16)}
+                      <span>Open Bus Overview &amp; Live Tracking</span>
+                    </a>
+                    <a href="#/my-tickets" class="btn btn--danger-outline">
+                      ${icons.xCircle(15)}
+                      <span>Manage / Cancel Ticket</span>
+                    </a>
+                    <button type="button" id="qr-book-another-btn" class="btn btn--secondary">Book Another QR Ticket</button>
+                  </div>
+                </article>`
+              : `<div class="booking-grid">
+                  <section class="card stack-md" aria-label="Walk-in stops and passengers">
+                    <div class="card__header" style="margin-bottom:0;">
+                      <div>
+                        <h2 class="card__title">1. Stops &amp; Passengers</h2>
+                        <span class="text-xs text-muted">Choose your boarding stop, drop stop, and passenger count</span>
+                      </div>
+                      <span class="badge badge--warning">No Seat Lock</span>
+                    </div>
+
+                    <div class="form-grid">
+                      <div class="form-field">
+                        <label for="wqr-boarding" class="form-label">Boarding Stop</label>
+                        <select id="wqr-boarding" class="select">
+                          ${
+                            hasStops
+                              ? stopNames
+                                  .slice(0, stopNames.length - 1)
+                                  .map(
+                                    (n) =>
+                                      `<option value="${escapeHtml(n)}" ${n === boardingStop ? 'selected' : ''}>${escapeHtml(n)}</option>`
+                                  )
+                                  .join('')
+                              : `<option value="${escapeHtml(boardingStop)}" selected>${escapeHtml(boardingStop)}</option>`
+                          }
+                        </select>
+                      </div>
+                      <div class="form-field">
+                        <label for="wqr-drop" class="form-label">Drop Stop</label>
+                        <select id="wqr-drop" class="select">
+                          ${
+                            hasStops
+                              ? buildDropOptions(Math.max(0, stopNames.indexOf(boardingStop)))
+                              : `<option value="${escapeHtml(dropStop)}" selected>${escapeHtml(dropStop)}</option>`
+                          }
+                        </select>
+                      </div>
+                      <div class="form-field">
+                        <label for="wqr-date" class="form-label">Travel Date</label>
+                        <input id="wqr-date" type="date" class="input tabular" min="${escapeHtml(todayISO())}" value="${escapeHtml(travelDate)}" />
+                      </div>
+                      <div class="form-field">
+                        <label for="wqr-pax" class="form-label">Passengers</label>
+                        <select id="wqr-pax" class="select">
+                          ${[1, 2, 3, 4]
+                            .map(
+                              (n) =>
+                                `<option value="${n}" ${passengerCount === n ? 'selected' : ''}>${n} Passenger${n === 1 ? '' : 's'}</option>`
+                            )
+                            .join('')}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div class="bk-selected-timing-strip" style="margin:0;">
+                      <div>
+                        <strong id="wqr-route-label">${escapeHtml(boardingStop)} → ${escapeHtml(dropStop)}</strong>
+                        <span style="margin-left:8px;" id="wqr-unit-label">₹${escapeHtml(unitFare)} / passenger</span>
+                      </div>
+                      <span id="wqr-total-strip" class="tabular font-semibold">₹${escapeHtml(totalFare)}</span>
+                    </div>
+
+                    <div class="alert alert--info" style="font-size:var(--text-xs);">
+                      ${icons.info(15)}
+                      <span>Walk-In buses have open seating — sit in any available seat once you board. Your QR ticket ID is instantly added to the conductor's verification feed.</span>
+                    </div>
+                  </section>
+
+                  <form id="wqr-booking-form" class="card stack-md" novalidate aria-label="Passenger details and payment">
+                    <h2 class="card__title">2. Passenger Details &amp; Pay</h2>
+
+                    <div class="form-field">
+                      <label for="wqr-name" class="form-label">Full Name</label>
+                      <input id="wqr-name" name="passengerName" class="input" required placeholder="Enter passenger name" value="${escapeHtml(draft.passengerName)}" />
+                    </div>
+
+                    <div class="form-field">
+                      <label for="wqr-phone" class="form-label">Mobile Number</label>
+                      <input id="wqr-phone" name="passengerPhone" class="input tabular" required inputmode="tel" placeholder="10-digit mobile number" value="${escapeHtml(draft.passengerPhone)}" />
+                    </div>
+
+                    <div class="form-field">
+                      <label for="wqr-email" class="form-label">Email (optional, for receipt)</label>
+                      <input id="wqr-email" name="passengerEmail" type="email" class="input" placeholder="you@example.com" value="${escapeHtml(draft.passengerEmail)}" />
+                    </div>
+
+                    <p id="wqr-form-err" class="form-error" hidden></p>
+
+                    <button type="submit" id="wqr-pay-btn" class="btn btn--primary btn--lg btn--block">
+                      ${icons.creditCard(17)}
+                      <span id="wqr-pay-btn-label">Pay ₹${escapeHtml(totalFare)} &amp; Issue QR Ticket</span>
+                    </button>
+                  </form>
+                </div>`
+          }
+        </section>
+      `,
+    });
+
+    if (confirmedBooking) {
+      root.querySelector('#qr-book-another-btn')?.addEventListener('click', () => {
+        confirmedBooking = null;
+        drawWalkIn();
+      });
+      return;
+    }
+
+    const syncFareDom = () => {
+      const { unitFare: unit, totalFare: total } = getFareBreakdown();
+      const routeEl = root.querySelector('#wqr-route-label');
+      const unitEl = root.querySelector('#wqr-unit-label');
+      const stripEl = root.querySelector('#wqr-total-strip');
+      const payLabel = root.querySelector('#wqr-pay-btn-label');
+      if (routeEl) routeEl.textContent = `${boardingStop} → ${dropStop}`;
+      if (unitEl) unitEl.textContent = `₹${unit} / passenger`;
+      if (stripEl) stripEl.textContent = `₹${total}`;
+      if (payLabel && !isSubmitting) payLabel.textContent = `Pay ₹${total} & Issue QR Ticket`;
+    };
+
+    const boardingSel = root.querySelector('#wqr-boarding');
+    const dropSel = root.querySelector('#wqr-drop');
+
+    boardingSel?.addEventListener('change', () => {
+      boardingStop = boardingSel.value;
+      if (hasStops && dropSel) {
+        const curB = Math.max(0, stopNames.indexOf(boardingStop));
+        const curD = stopNames.indexOf(dropStop);
+        if (curD <= curB) {
+          dropStop = stopNames[Math.min(curB + 1, stopNames.length - 1)];
+        }
+        dropSel.innerHTML = buildDropOptions(curB);
+      }
+      syncFareDom();
+    });
+
+    dropSel?.addEventListener('change', () => {
+      dropStop = dropSel.value;
+      syncFareDom();
+    });
+
+    root.querySelector('#wqr-date')?.addEventListener('change', (e) => {
+      travelDate = e.target.value || todayISO();
+    });
+
+    root.querySelector('#wqr-pax')?.addEventListener('change', (e) => {
+      passengerCount = Math.max(1, Math.min(4, Number(e.target.value) || 1));
+      syncFareDom();
+    });
+
+    root.querySelector('#wqr-name')?.addEventListener('input', (e) => {
+      draft.passengerName = e.target.value;
+    });
+    root.querySelector('#wqr-phone')?.addEventListener('input', (e) => {
+      draft.passengerPhone = e.target.value;
+    });
+    root.querySelector('#wqr-email')?.addEventListener('input', (e) => {
+      draft.passengerEmail = e.target.value;
+    });
+
+    const form = root.querySelector('#wqr-booking-form');
+    const errEl = root.querySelector('#wqr-form-err');
+    const payBtn = root.querySelector('#wqr-pay-btn');
+
+    form?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (errEl) errEl.hidden = true;
+
+      const passengerName = form.passengerName.value.trim();
+      const passengerPhone = form.passengerPhone.value.trim();
+      const passengerEmail = form.passengerEmail.value.trim();
+      draft = { passengerName, passengerPhone, passengerEmail };
+
+      if (!boardingStop || !dropStop || boardingStop === dropStop) {
+        errEl.textContent = 'Select a valid boarding stop and a later drop stop.';
+        errEl.hidden = false;
+        return;
+      }
+      if (passengerName.length < 2) {
+        errEl.textContent = 'Enter passenger full name.';
+        errEl.hidden = false;
+        return;
+      }
+      if (passengerPhone.replace(/\D/g, '').length < 10) {
+        errEl.textContent = 'Enter a valid 10-digit mobile number for Razorpay verification.';
+        errEl.hidden = false;
+        return;
+      }
+      if (passengerEmail && !isValidEmail(passengerEmail)) {
+        errEl.textContent = 'Enter a valid email address or leave it blank.';
+        errEl.hidden = false;
+        return;
+      }
+
+      isSubmitting = true;
+      const { totalFare: amountInr } = getFareBreakdown();
+      let paymentReceipt = null;
+
+      try {
+        setButtonLoading(payBtn, true, 'Opening Razorpay...');
+        showPaymentBusLoader('Preparing Walk-In QR ticket payment...');
+        paymentReceipt = await processRazorpayPayment(
+          {
+            amountInr,
+            busNumber: normalizeBusNumber(bus.busNumber),
+            travelDate,
+            seatNumbers: [`QR-${passengerCount}PAX`],
+            passengerName,
+            passengerPhone,
+            passengerEmail,
+          },
+          paymentConfig,
+          {
+            onStatus: (stage, message) => {
+              if (stage === 'creating_order') {
+                showPaymentBusLoader(message || 'Preparing secure payment...');
+              } else if (stage === 'checkout_open') {
+                hidePaymentBusLoader();
+              } else if (stage === 'verifying') {
+                showPaymentBusLoader(message || 'Verifying payment with Razorpay...');
+              } else {
+                hidePaymentBusLoader();
+              }
+            },
+          }
+        );
+
+        setButtonLoading(payBtn, true, 'Issuing QR ticket...');
+        updatePaymentBusLoader('Issuing your Walk-In QR ticket...');
+        const booking = await bookWalkInQrTicket({
+          busNumber: bus.busNumber,
+          travelDate,
+          boardingStop,
+          dropStop,
+          passengerCount,
+          passengerName,
+          passengerPhone,
+          passengerEmail,
+          payment: paymentReceipt,
+        });
+        confirmedBooking = booking;
+        hidePaymentBusLoader();
+        if (booking.passengerEmail) {
+          sendWelcomeEmail({ name: booking.passengerName, email: booking.passengerEmail }).catch(() => {});
+          sendBookingConfirmationEmail(booking).catch(() => {});
+        }
+        showToast({
+          title: 'Walk-In QR Ticket Confirmed',
+          message: `Ticket ID ${booking.bookingId} issued for ${booking.boardingStop} → ${booking.dropStop}.`,
+          type: 'success',
+          duration: 6000,
+        });
+        drawWalkIn();
+      } catch (err) {
+        let failMsg = err?.message || 'Unable to complete Walk-In QR ticket booking.';
+        if (paymentReceipt?.paymentId) {
+          const refunded = await refundVerifiedPayment(paymentReceipt);
+          const refundNote = refunded
+            ? ` Payment ${paymentReceipt.paymentId} was automatically refunded.`
+            : ` Please contact support with Payment ID ${paymentReceipt.paymentId} for a refund.`;
+          failMsg = `Ticket could not be saved after payment.${refundNote}`;
+          if (passengerEmail) {
+            sendBookingCancellationEmail({
+              bookingId: paymentReceipt.orderId || paymentReceipt.paymentId,
+              passengerName,
+              passengerEmail,
+              busNumber: bus.busNumber,
+              travelDate,
+              boardingStop,
+              dropStop,
+              seatNumbers: [],
+              totalFare: amountInr,
+              paymentId: paymentReceipt.paymentId,
+              refundStatus: refunded ? 'Refunded' : 'Pending',
+              reason: 'booking_failed',
+            }).catch(() => {});
+          }
+        }
+        if (errEl) {
+          errEl.textContent = failMsg;
+          errEl.hidden = false;
+        }
+        showPaymentBusCrash(
+          paymentReceipt?.paymentId ? 'Ticket Failed — Refund Triggered' : 'Payment Failed',
+          failMsg,
+          'Try Again'
+        );
+      } finally {
+        isSubmitting = false;
+        if (!confirmedBooking) {
+          setButtonLoading(payBtn, false);
+          syncFareDom();
+        }
+      }
+    });
+  };
+
+  drawWalkIn();
+}
+
+export async function renderBookTicketPage(root, initialBusNumber = '', _navigate, preselect = {}) {
   destroyMap();
+
+  const normalizedInitial = normalizeBusNumber(initialBusNumber);
+  if (preselect?.qrWalkIn && normalizedInitial) {
+    if (!(getState().buses || []).length) {
+      root.innerHTML = renderPassengerLayout({
+        activeTab: 'book',
+        showBottomNav: false,
+        contentHtml: renderBusSkeleton(),
+      });
+      try {
+        await hydratePublicState();
+      } catch {
+        // fall through
+      }
+    }
+    const targetBus = (getState().buses || []).find(
+      (b) => b.active !== false && normalizeBusNumber(b.busNumber) === normalizedInitial
+    );
+    if (targetBus && isWalkInBus(targetBus)) {
+      await renderWalkInQrBookingPage(root, targetBus, preselect);
+      return;
+    }
+    if (targetBus && !isWalkInBus(targetBus)) {
+      showToast({
+        title: 'Walk-In buses only',
+        message: 'QR ticket booking is only for Walk-In buses. Use reserved seat booking below.',
+        type: 'warning',
+      });
+    }
+  }
 
   let activeBuses = (getState().buses || []).filter(
     (b) => b.active !== false && !isWalkInBus(b)
@@ -178,7 +644,6 @@ export async function renderBookTicketPage(root, initialBusNumber = '', _navigat
     return;
   }
 
-  const normalizedInitial = normalizeBusNumber(initialBusNumber);
   const initialBus =
     activeBuses.find((b) => normalizeBusNumber(b.busNumber) === normalizedInitial) || activeBuses[0];
 
@@ -456,7 +921,7 @@ export async function renderBookTicketPage(root, initialBusNumber = '', _navigat
     };
   };
 
-  let { defaultBoarding, defaultDrop } = getStopPair(getActiveBus());
+  const { defaultBoarding, defaultDrop } = getStopPair(getActiveBus());
   let boardingStop = defaultBoarding;
   let dropStop = defaultDrop;
   let passengerDraft = {

@@ -61,6 +61,73 @@
   white-space: nowrap;
 }
 
+.stop-editor-item {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-bg);
+  overflow: hidden;
+}
+
+.stop-editor-item.is-endpoint-item {
+  background: var(--color-white);
+  border-color: var(--color-primary-soft, #cfdceb);
+}
+
+.stop-editor-item.is-break-stop {
+  border-color: #e4c686;
+  background: #fffcf4;
+}
+
+.stop-editor-item > .stop-editor-row {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.stop-editor-break {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 6px var(--space-3) 8px 44px;
+  border-top: 1px dashed var(--color-border);
+  font-size: var(--text-xs);
+}
+
+.stop-editor-break--new {
+  padding: 4px 0 0 2px;
+  border-top: 0;
+}
+
+.stop-break-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  color: var(--color-text);
+  font-weight: 500;
+  user-select: none;
+}
+
+.stop-break-toggle input[type='checkbox'] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--color-primary);
+  cursor: pointer;
+}
+
+.stop-break-duration {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.stop-break-input {
+  width: 72px;
+  min-height: 30px;
+  padding: 3px 8px;
+}
+
 /* 3. Bus QR code card grid */
 .qr-grid {
   display: grid;
@@ -121,5 +188,9 @@
   .stop-editor-row--detailed {
     grid-template-columns: 28px 1fr;
     gap: var(--space-2);
+  }
+
+  .stop-editor-break {
+    padding-left: var(--space-3);
   }
 }

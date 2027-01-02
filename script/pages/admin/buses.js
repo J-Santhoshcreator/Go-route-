@@ -18,11 +18,13 @@ import { getBusBookingMode, getBusServiceScope } from '../../core/transit.js';
 import { openQrPreviewModal } from './qr-codes.js';
 import {
   buildRouteStopsFromIntermediate,
+  formatBreakSummary,
   mountIntermediateStopsEditor,
   openStopsModal,
   renderAiAuditBadge,
   renderAiAuditCard,
   renderAiRearrangeCard,
+  sanitizeBreakDurationMin,
   splitRouteStops,
 } from './routes.js';
 import { renderAdminShell, wireShellControls } from './shared.js';
@@ -41,10 +43,15 @@ function buildBusRouteMetaText(bus, routes) {
   const assignedRoute = routes.find((r) => r.id === bus.routeId);
   const parts = [];
   if (assignedRoute) {
-    const stopCount = Array.isArray(assignedRoute.stops) ? assignedRoute.stops.length : 0;
+    const stopsArr = Array.isArray(assignedRoute.stops) ? assignedRoute.stops : [];
+    const stopCount = stopsArr.length;
     const midCount = Math.max(0, stopCount - 2);
     const stopLabel = midCount === 1 ? 'stop' : 'stops';
     parts.push(`${midCount} intermediate ${stopLabel}`);
+    const breakCount = stopsArr.filter((st) => st?.isBreakStop).length;
+    if (breakCount > 0) {
+      parts.push(`${breakCount} break/restroom`);
+    }
   }
   if (bus.platformBay) parts.push(bus.platformBay);
   if (bus.frequencyNote) parts.push(bus.frequencyNote);
@@ -157,12 +164,12 @@ export function openBusFormModal(bus, refreshFn) {
 
         <div id="bf-private-break-fields" class="form-field form-field--full card card--compact stack-sm" ${isPrivateInit ? '' : 'hidden'}>
           <div>
-            <strong class="text-sm">Private Bus Break-Time Stop</strong>
-            <p class="text-xs text-muted mt-1">Private buses only display the scheduled Break-Time Stop between origin and destination.</p>
+            <strong class="text-sm">Private Bus Break / Restroom Stop</strong>
+            <p class="text-xs text-muted mt-1">Default break / restroom stop for private buses (if no specific route stops below are marked as Break / Restroom).</p>
           </div>
           <div class="form-grid">
             <div class="form-field">
-              <label class="form-label" for="bf-break-loc">Break Stop Location</label>
+              <label class="form-label" for="bf-break-loc">Break / Restroom Stop Location</label>
               <input id="bf-break-loc" name="breakLocation" class="input" value="${escapeHtml(dp.breakLocation || '')}" placeholder="e.g. Vikravandi Highway Plaza" />
             </div>
             <div class="form-field">
@@ -170,8 +177,8 @@ export function openBusFormModal(bus, refreshFn) {
               <input id="bf-break-time" name="breakTime" type="time" class="input" value="${escapeHtml(dp.breakTime || '10:30')}" />
             </div>
             <div class="form-field">
-              <label class="form-label" for="bf-break-dur">Break Duration (min)</label>
-              <input id="bf-break-dur" name="breakDurationMin" type="number" min="5" max="120" class="input tabular" value="${escapeHtml(dp.breakDurationMin ?? 20)}" />
+              <label class="form-label" for="bf-break-dur">Stay Time (min)</label>
+              <input id="bf-break-dur" name="breakDurationMin" type="number" min="1" max="180" class="input tabular" value="${escapeHtml(dp.breakDurationMin ?? 20)}" />
             </div>
             <div class="form-field">
               <label class="form-label" for="bf-total-dist">Total Distance (km)</label>
@@ -294,6 +301,7 @@ export function openBusFormModal(bus, refreshFn) {
         const draftMiddle = [...workingMiddleStops];
         if (pendingName) {
           const rawDist = backdrop.querySelector('#mid-new-dist')?.value;
+          const isPendingBreak = Boolean(backdrop.querySelector('#mid-new-break')?.checked);
           draftMiddle.push({
             id: `st-${Date.now()}-pending`,
             name: pendingName.slice(0, 160),
@@ -303,6 +311,10 @@ export function openBusFormModal(bus, refreshFn) {
                 : null,
             eta: String(backdrop.querySelector('#mid-new-eta')?.value || '').trim() || 'TBD',
             state: 'upcoming',
+            isBreakStop: isPendingBreak,
+            breakDurationMin: isPendingBreak
+              ? sanitizeBreakDurationMin(backdrop.querySelector('#mid-new-break-min')?.value, 15)
+              : null,
           });
         }
         const stops = buildRouteStopsFromIntermediate({
@@ -440,6 +452,7 @@ export function openBusFormModal(bus, refreshFn) {
             const finalMiddle = [...workingMiddleStops];
             if (pendingName) {
               const rawDist = backdrop.querySelector('#mid-new-dist')?.value;
+              const isPendingBreak = Boolean(backdrop.querySelector('#mid-new-break')?.checked);
               finalMiddle.push({
                 id: `st-${Date.now()}-pending`,
                 name: pendingName.slice(0, 160),
@@ -449,6 +462,10 @@ export function openBusFormModal(bus, refreshFn) {
                     : null,
                 eta: String(backdrop.querySelector('#mid-new-eta')?.value || '').trim() || 'TBD',
                 state: 'upcoming',
+                isBreakStop: isPendingBreak,
+                breakDurationMin: isPendingBreak
+                  ? sanitizeBreakDurationMin(backdrop.querySelector('#mid-new-break-min')?.value, 15)
+                  : null,
               });
               stopsDirty = true;
             }
@@ -575,15 +592,24 @@ export function openBusViewModal(bus) {
             ? `<div style="grid-column: 1 / -1;">
                 <div class="kv-item__label">Ordered Stops (${route.stops.length} total)</div>
                 <div class="stops-preview text-xs mt-1">
-                  ${route.stops.map((st, idx) => `<span>${escapeHtml(st.name)}</span>${idx < route.stops.length - 1 ? '<span class="stops-preview__sep">→</span>' : ''}`).join('')}
+                  ${route.stops
+                    .map((st, idx) => {
+                      const breakBadge = st.isBreakStop
+                        ? ` <span class="badge badge--warning" style="padding:1px 6px; font-size:10px;">Break · ${escapeHtml(sanitizeBreakDurationMin(st.breakDurationMin, 15))}m</span>`
+                        : '';
+                      return `<span>${escapeHtml(st.name)}${breakBadge}</span>${idx < route.stops.length - 1 ? '<span class="stops-preview__sep">→</span>' : ''}`;
+                    })
+                    .join('')}
                 </div>
               </div>`
             : ''
         }
         ${
-          bus.type === 'Private' && dp
-            ? `<div style="grid-column: 1 / -1;"><div class="kv-item__label">Break-Time Stop Only</div><div class="kv-item__value">${escapeHtml(dp.breakLocation || 'Scheduled')} · ${escapeHtml(dp.breakTime || '10:30')} (${escapeHtml(dp.breakDurationMin || 20)} min break)</div></div>`
-            : ''
+          formatBreakSummary(route?.stops)
+            ? `<div style="grid-column: 1 / -1;"><div class="kv-item__label">Break / Restroom Stops</div><div class="kv-item__value">${escapeHtml(formatBreakSummary(route.stops))}</div></div>`
+            : bus.type === 'Private' && dp
+              ? `<div style="grid-column: 1 / -1;"><div class="kv-item__label">Break / Restroom Stop</div><div class="kv-item__value">${escapeHtml(dp.breakLocation || 'Scheduled')} · ${escapeHtml(dp.breakTime || '10:30')} (${escapeHtml(dp.breakDurationMin || 20)} min stay)</div></div>`
+              : ''
         }
       </div>
     `,

@@ -33,10 +33,12 @@ import {
   getCorridorRouteModel,
   getDefaultPassengerStopId,
   renderBusNotFound,
+  renderBreakDepartureBannerHtml,
   renderMyStopArrivalCard,
   renderPassengerLayout,
   savePreferredPassengerStop,
   setStopLocationListener,
+  syncBreakDepartureBanner,
 } from './shared.js';
 
 export async function renderBusHomePage(root, busNumber, _navigate) {
@@ -125,9 +127,13 @@ export async function renderBusHomePage(root, busNumber, _navigate) {
             <div class="row-wrap">
               ${
                 walkIn
-                  ? `<a href="#/corridor" class="btn btn--primary btn--sm">
+                  ? `<a href="#/book/${encodeURIComponent(currentBus.busNumber)}?qr=1" class="btn btn--primary btn--sm">
+                      ${icons.qr(15)}
+                      <span>Book QR Ticket</span>
+                    </a>
+                    <a href="#/corridor" class="btn btn--secondary btn--sm">
                       ${icons.search(15)}
-                      <span>All Corridor Buses</span>
+                      <span>Corridor Buses</span>
                     </a>`
                   : `<a href="#/book/${encodeURIComponent(currentBus.busNumber)}" class="btn btn--primary btn--sm">
                       ${icons.ticket(15)}
@@ -154,6 +160,10 @@ export async function renderBusHomePage(root, busNumber, _navigate) {
           </div>
         </section>
 
+        <div id="break-departure-banner-host" ${renderBreakDepartureBannerHtml(currentBus, loc) ? '' : 'hidden'}>
+          ${renderBreakDepartureBannerHtml(currentBus, loc)}
+        </div>
+
         ${
           walkIn
             ? `<section class="card stack-sm" aria-label="Walk-in bus information and stage fare estimator">
@@ -161,7 +171,7 @@ export async function renderBusHomePage(root, busNumber, _navigate) {
                   <div>
                     <h2 class="card__title">Walk-In / Non-Booking Service</h2>
                     <p class="text-xs text-muted mt-1">
-                      No online booking required — board directly and purchase a paper ticket from the conductor.${currentBus.frequencyNote ? ` ${escapeHtml(currentBus.frequencyNote)}.` : ''}
+                      Walk-In service — book a QR ticket right on this website or buy a paper ticket from the conductor onboard.${currentBus.frequencyNote ? ` ${escapeHtml(currentBus.frequencyNote)}.` : ''}
                     </p>
                   </div>
                   <span id="walkin-occupancy-pill" class="badge ${occupancyMeta ? occupancyMeta.badgeClass : 'badge--neutral'}">
@@ -273,19 +283,32 @@ export async function renderBusHomePage(root, busNumber, _navigate) {
 
             ${
               isPrivate
-                ? `<div class="private-break-card">
-                    <div class="private-break-card__title">
-                      <span>Break-Time Stop Only</span>
-                      <span class="badge badge--private">${escapeHtml(progress?.breakTime || 'Scheduled')}</span>
-                    </div>
-                    <div class="text-sm font-semibold">${escapeHtml(progress?.breakLocation || 'Highway Rest Stop')}</div>
-                    <div class="text-xs text-muted">
-                      Scheduled ${escapeHtml(progress?.breakDurationMin || 20)} min break · Direct corridor without intermediate stops
-                    </div>
-                    <div class="progress-track mt-1" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100">
-                      <div class="progress-track__fill" style="width:${pct}%"></div>
-                    </div>
-                  </div>`
+                ? (() => {
+                    const breakList = orderedStops.filter((st) => st.isBreakStop);
+                    const breakLabel = breakList.length
+                      ? breakList.map((st) => `${st.name} (${st.breakDurationMin || 20} min)`).join(' · ')
+                      : progress?.breakLocation || 'Highway Rest Stop';
+                    const totalStayMin = breakList.length
+                      ? breakList.reduce((acc, st) => acc + (Number(st.breakDurationMin) || 20), 0)
+                      : Number(progress?.breakDurationMin) || 20;
+                    const breakTimeBadge =
+                      breakList.length === 1
+                        ? breakList[0].eta || progress?.breakTime || 'Scheduled'
+                        : progress?.breakTime || 'Scheduled';
+                    return `<div class="private-break-card">
+                      <div class="private-break-card__title">
+                        <span>Break / Restroom Stop${breakList.length > 1 ? 's' : ''}</span>
+                        <span class="badge badge--private">${escapeHtml(breakTimeBadge)}</span>
+                      </div>
+                      <div class="text-sm font-semibold">${escapeHtml(breakLabel)}</div>
+                      <div class="text-xs text-muted">
+                        Scheduled ${escapeHtml(totalStayMin)} min total stay · Direct corridor without regular intermediate stops
+                      </div>
+                      <div class="progress-track mt-1" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100">
+                        <div class="progress-track__fill" style="width:${pct}%"></div>
+                      </div>
+                    </div>`;
+                  })()
                 : ''
             }
 
@@ -325,16 +348,19 @@ export async function renderBusHomePage(root, busNumber, _navigate) {
                               <span>
                                 <span class="timeline-item__name">
                                   ${escapeHtml(stop.name)}
+                                  ${stop.isBreakStop ? `<span class="badge badge--warning" style="padding:1px 6px; font-size:10px; margin-left:4px;">Break / Restroom · ${escapeHtml(stop.breakDurationMin || 15)}m</span>` : ''}
                                   ${isMyStop ? '<span class="timeline-my-stop-tag">Your Stop</span>' : ''}
                                 </span>
                                 <span class="timeline-item__sub">
                                   ${escapeHtml(
                                     stop.subLabel ||
-                                      (stop.state === 'completed'
-                                        ? 'Completed'
-                                        : stop.state === 'current'
-                                          ? 'Current stop'
-                                          : 'Upcoming')
+                                      (stop.isBreakStop
+                                        ? `Break / Restroom stop · ${stop.breakDurationMin || 15} min stay`
+                                        : stop.state === 'completed'
+                                          ? 'Completed'
+                                          : stop.state === 'current'
+                                            ? 'Current stop'
+                                            : 'Upcoming')
                                   )}
                                   ${stop.distanceKm != null ? ` · ${stop.distanceKm} km` : ''}
                                 </span>
@@ -506,11 +532,16 @@ export async function renderBusHomePage(root, busNumber, _navigate) {
       });
   }
 
+  syncBreakDepartureBanner(root, bus, bus.location);
+
   setStopLocationListener(
     onLocationUpdate((payload) => {
       if (normalizeBusNumber(payload?.busNumber) !== normalizeBusNumber(bus.busNumber)) return;
       const latest = getBusDetailsSync(bus.busNumber);
       if (!latest) return;
+      if (payload.location) {
+        syncBreakDepartureBanner(root, latest, payload.location);
+      }
       const realLive = payload.location && !shouldUseAiAutoLocate(payload.location);
       const busMarker = root.querySelector('#timeline-active-bus');
       if (busMarker && payload.location) {

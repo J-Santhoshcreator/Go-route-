@@ -3,7 +3,9 @@
  */
 import { APP_CONFIG } from '../../core/config.js';
 import {
+  clearStaffBreakDepartureAlert,
   getBusDetailsSync,
+  pushStaffBreakDepartureAlert,
   pushStaffLiveLocation,
   pushStaffOccupancyStatus,
 } from '../../core/api.js';
@@ -45,6 +47,50 @@ export function renderStaffDashboard(root, session, navigate) {
   const pendingEmg = scopedEmg.filter((r) => r.status === 'Pending');
   const curOccupancy = getOccupancyMeta(bus?.location?.occupancyStatus);
   const curOccupancyTime = bus?.location?.occupancyUpdatedAt || '';
+  const breakStopChoices = (() => {
+    const options = [];
+    const seen = new Set();
+    const pushChoice = (name, tag = '') => {
+      const clean = String(name || '').trim();
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      options.push({ name: clean, tag });
+    };
+    const routeStops = Array.isArray(bus?.route?.stops) ? bus.route.stops : [];
+    routeStops
+      .filter((st) => st?.isBreakStop)
+      .forEach((st) =>
+        pushChoice(
+          st.name,
+          st.breakDurationMin ? `Break (${st.breakDurationMin} min)` : 'Break / Restroom'
+        )
+      );
+    if (bus?.destinationProgress?.breakStop) {
+      pushChoice(
+        bus.destinationProgress.breakStop,
+        bus.destinationProgress.breakDurationMin
+          ? `Break (${bus.destinationProgress.breakDurationMin} min)`
+          : 'Break Stop'
+      );
+    }
+    routeStops.forEach((st) => pushChoice(st?.name, ''));
+    return options;
+  })();
+  const curBreakLoc = bus?.location || {};
+  const isBreakActive = (() => {
+    if (curBreakLoc.breakAlertActive !== true || !curBreakLoc.breakAlertId) return false;
+    const leaveAtMs = Date.parse(curBreakLoc.breakAlertLeaveAt || '');
+    return Number.isFinite(leaveAtMs) ? Date.now() < leaveAtMs + 60_000 : false;
+  })();
+  const formatBreakRem = (iso) => {
+    const targetMs = Date.parse(iso || '');
+    if (!Number.isFinite(targetMs)) return 'Soon';
+    const remSec = Math.max(0, Math.ceil((targetMs - Date.now()) / 1000));
+    if (remSec <= 0) return 'Leaving now';
+    return `${String(Math.floor(remSec / 60)).padStart(2, '0')}:${String(remSec % 60).padStart(2, '0')}`;
+  };
 
   root.innerHTML = renderStaffShell(
     'dashboard',
@@ -143,6 +189,64 @@ export function renderStaffDashboard(root, session, navigate) {
           <button type="button" id="geo-once-btn" class="btn btn--secondary" ${assignedBuses.length ? '' : 'disabled'}>
             ${icons.refresh(16)}
             <span>Send Single GPS Ping</span>
+          </button>
+        </div>
+      </section>
+
+      <section id="break-alert-section" class="card stack-md mt-6" aria-label="Break departure notification to passengers">
+        <div class="card__header" style="margin-bottom:0;">
+          <div>
+            <h2 class="card__title">Break Departure Alert (2 Min Before Leaving)</h2>
+            <p class="text-xs text-muted mt-1">
+              Staff-only alert: notify all passengers on your bus 2 minutes before leaving a break or restroom stop. Administrators cannot send this alert.
+            </p>
+          </div>
+          <span id="break-alert-badge" class="badge ${isBreakActive ? 'badge--warning tabular mono' : 'badge--neutral'}">
+            ${isBreakActive ? `Active · ${escapeHtml(formatBreakRem(curBreakLoc.breakAlertLeaveAt))}` : 'No Active Alert'}
+          </span>
+        </div>
+
+        <div class="form-grid">
+          <div class="form-field">
+            <label for="break-stop-select" class="form-label">Break / Restroom Stop</label>
+            <select id="break-stop-select" class="select" ${assignedBuses.length ? '' : 'disabled'}>
+              ${
+                breakStopChoices.length
+                  ? breakStopChoices
+                      .map(
+                        (opt) =>
+                          `<option value="${escapeHtml(opt.name)}">${escapeHtml(opt.name)}${opt.tag ? ` — ${escapeHtml(opt.tag)}` : ''}</option>`
+                      )
+                      .join('')
+                  : '<option value="Break Stop">Break Stop</option>'
+              }
+              <option value="__custom__">Other break location (type below)…</option>
+            </select>
+          </div>
+
+          <div class="form-field">
+            <label for="break-custom-stop" class="form-label">Custom Location (optional)</label>
+            <input id="break-custom-stop" class="input" maxlength="160" placeholder="Enter stop or plaza name" ${assignedBuses.length ? '' : 'disabled'} />
+          </div>
+
+          <div class="form-field" style="grid-column: 1 / -1;">
+            <label for="break-alert-note" class="form-label">Extra Note for Passengers (optional)</label>
+            <input id="break-alert-note" class="input" maxlength="120" placeholder="e.g. Parked at Bay 3 near the restroom" ${assignedBuses.length ? '' : 'disabled'} />
+          </div>
+        </div>
+
+        <div id="break-alert-active-box" class="alert alert--warning" ${isBreakActive ? '' : 'hidden'}>
+          ${icons.alert(16)}
+          <span id="break-alert-active-text">${escapeHtml(curBreakLoc.breakAlertMessage || '')}</span>
+        </div>
+
+        <div class="row-wrap">
+          <button type="button" id="break-alert-send-btn" class="btn btn--primary" ${assignedBuses.length ? '' : 'disabled'}>
+            ${icons.bell(16)}
+            <span>Notify Passengers (Leaving in 2 Min)</span>
+          </button>
+          <button type="button" id="break-alert-clear-btn" class="btn btn--secondary" ${isBreakActive ? '' : 'hidden'}>
+            <span>Clear Alert</span>
           </button>
         </div>
       </section>
@@ -250,7 +354,11 @@ export function renderStaffDashboard(root, session, navigate) {
       coordsEl.textContent = `${cur.lat.toFixed(5)}, ${cur.lng.toFixed(5)}`;
     }
     if (metaEl && cur.timestamp) {
-      metaEl.textContent = `±${Math.round(cur.accuracy || 0)} m · ${formatDateTime(cur.timestamp)}`;
+      const speedPart =
+        typeof cur.speedKmh === 'number' && Number.isFinite(cur.speedKmh)
+          ? ` · ${Math.round(cur.speedKmh)} km/h`
+          : '';
+      metaEl.textContent = `±${Math.round(cur.accuracy || 0)} m${speedPart} · ${formatDateTime(cur.timestamp)}`;
     }
     if (errBox && errText) {
       errText.textContent = cur.error || '';
@@ -267,6 +375,11 @@ export function renderStaffDashboard(root, session, navigate) {
     const lat = position.coords.latitude;
     const lng = position.coords.longitude;
     const accuracy = position.coords.accuracy;
+    const rawSpeedMs = position.coords.speed;
+    const speedKmh =
+      typeof rawSpeedMs === 'number' && Number.isFinite(rawSpeedMs) && rawSpeedMs >= 0
+        ? Math.round(rawSpeedMs * 3.6 * 10) / 10
+        : null;
     const ts = new Date(position.timestamp || Date.now()).toISOString();
 
     setGeoState({
@@ -275,13 +388,18 @@ export function renderStaffDashboard(root, session, navigate) {
       lat,
       lng,
       accuracy,
+      speedKmh,
       timestamp: ts,
       error: '',
     });
     syncGeoDom();
 
     try {
-      await pushStaffLiveLocation(selectedBus, { lat, lng, accuracy });
+      const savedLoc = await pushStaffLiveLocation(selectedBus, { lat, lng, accuracy, speedKmh });
+      if (typeof savedLoc?.speedKmh === 'number' && Number.isFinite(savedLoc.speedKmh)) {
+        setGeoState({ ...getGeoState(), speedKmh: savedLoc.speedKmh });
+        syncGeoDom();
+      }
     } catch (err) {
       setGeoState({
         ...getGeoState(),
@@ -415,5 +533,131 @@ export function renderStaffDashboard(root, session, navigate) {
         btn.className = `btn btn--sm ${bObj?.location?.occupancyStatus === nextStatus ? 'btn--primary' : 'btn--secondary'}`;
       }
     });
+  });
+
+  // Staff-only Break Departure Alert (2 min before leaving)
+  const breakSelect = root.querySelector('#break-stop-select');
+  const breakCustom = root.querySelector('#break-custom-stop');
+  const breakNote = root.querySelector('#break-alert-note');
+  const breakSendBtn = root.querySelector('#break-alert-send-btn');
+  const breakClearBtn = root.querySelector('#break-alert-clear-btn');
+  const breakBadge = root.querySelector('#break-alert-badge');
+  const breakActiveBox = root.querySelector('#break-alert-active-box');
+  const breakActiveText = root.querySelector('#break-alert-active-text');
+  let staffBreakTimer = null;
+
+  const stopStaffBreakTimer = () => {
+    if (staffBreakTimer !== null) {
+      clearInterval(staffBreakTimer);
+      staffBreakTimer = null;
+    }
+  };
+
+  const syncBreakAlertDom = (locData) => {
+    stopStaffBreakTimer();
+    const leaveAtMs = Date.parse(locData?.breakAlertLeaveAt || '');
+    const active = Boolean(
+      locData?.breakAlertActive === true &&
+        locData?.breakAlertId &&
+        Number.isFinite(leaveAtMs) &&
+        Date.now() < leaveAtMs + 60_000
+    );
+
+    if (breakBadge) {
+      breakBadge.textContent = active ? `Active · ${formatBreakRem(locData.breakAlertLeaveAt)}` : 'No Active Alert';
+      breakBadge.className = `badge ${active ? 'badge--warning tabular mono' : 'badge--neutral'}`;
+    }
+    if (breakActiveBox) breakActiveBox.hidden = !active;
+    if (breakActiveText && active) breakActiveText.textContent = locData.breakAlertMessage || '';
+    if (breakClearBtn) breakClearBtn.hidden = !active;
+
+    if (active) {
+      staffBreakTimer = setInterval(() => {
+        if (!document.body.contains(breakBadge)) {
+          stopStaffBreakTimer();
+          return;
+        }
+        if (Date.now() >= leaveAtMs + 60_000) {
+          syncBreakAlertDom({ ...locData, breakAlertActive: false });
+          return;
+        }
+        if (breakBadge) {
+          breakBadge.textContent = `Active · ${formatBreakRem(locData.breakAlertLeaveAt)}`;
+        }
+      }, 1000);
+    }
+  };
+
+  syncBreakAlertDom(curBreakLoc);
+
+  breakSelect?.addEventListener('change', () => {
+    if (breakSelect.value === '__custom__' && breakCustom) {
+      breakCustom.focus();
+    }
+  });
+
+  breakSendBtn?.addEventListener('click', async () => {
+    const selectedBus = busSelect?.value || targetBusNum;
+    const customName = breakCustom?.value?.trim() || '';
+    const picked = breakSelect?.value || '';
+    const stopName = picked === '__custom__' || customName ? customName : picked;
+    if (!selectedBus) return;
+    if (!stopName) {
+      showToast({
+        title: 'Enter break stop name',
+        message: 'Select a break / restroom stop or enter a custom location.',
+        type: 'warning',
+      });
+      return;
+    }
+
+    setButtonLoading(breakSendBtn, true, 'Sending alert...');
+    try {
+      const loc = await pushStaffBreakDepartureAlert(selectedBus, {
+        stopName,
+        leaveInMinutes: 2,
+        customNote: breakNote?.value || '',
+        staffName: session.name || session.role || 'Bus Staff',
+      });
+      syncBreakAlertDom(loc);
+      if (breakNote) breakNote.value = '';
+      showToast({
+        title: 'Passengers Notified',
+        message: `2-minute break departure alert sent for ${stopName}.`,
+        type: 'success',
+        duration: 6000,
+      });
+    } catch (err) {
+      showToast({
+        title: 'Alert Failed',
+        message: err?.message || 'Unable to send break departure notification.',
+        type: 'danger',
+      });
+    } finally {
+      setButtonLoading(breakSendBtn, false);
+    }
+  });
+
+  breakClearBtn?.addEventListener('click', async () => {
+    const selectedBus = busSelect?.value || targetBusNum;
+    if (!selectedBus) return;
+    setButtonLoading(breakClearBtn, true, 'Clearing...');
+    try {
+      const loc = await clearStaffBreakDepartureAlert(selectedBus);
+      syncBreakAlertDom(loc);
+      showToast({
+        title: 'Break alert cleared',
+        message: 'Passengers will no longer see the departure alert banner.',
+        type: 'info',
+      });
+    } catch (err) {
+      showToast({
+        title: 'Clear Failed',
+        message: err?.message || 'Unable to clear break departure alert.',
+        type: 'danger',
+      });
+    } finally {
+      setButtonLoading(breakClearBtn, false);
+    }
   });
 }
